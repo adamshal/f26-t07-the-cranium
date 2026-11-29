@@ -13,16 +13,20 @@ firmware/tests/host/pi_delta_harness.c). It does what docs/pi-os-update.md asks 
    ({"t":"os",...}, sent by #58's own sender, pi/cranium_link.py's Link), as docs/pi-tryboot.md
    (feature/tryboot, phase 2, Pi item 3) asks.
 2. FILE_INFO. Nothing to do unless a file is offered; a generation it has handled already only has
-   its result sent again, if the board has not taken it yet. Nothing either during a boot that tryboot
-   started (`status` says trial), also after the trial was kept: `apply` refuses every update then, so
-   the file waits, unanswered, for the first run after the Pi's next restart (Pi.restart()).
+   its result sent again, if the board has not taken it yet. Nothing either while a trial is undecided
+   (an update on trial that `confirm` has not kept or rolled back): `apply` refuses then, so the file
+   waits, unanswered. Once `confirm` has kept the slot, the next update goes in that same boot, though
+   `status` says trial until the Pi restarts (decided on #58, question 7).
 3. It declines a file that is not for it, before reading any of it: not newer, or a delta from a
    version it does not run. RESULT "refused", with the reason.
 4. FILE_READ from where its partial file ends (a restart goes on), 480 bytes at a time, pipelined;
    every answer's generation must be FILE_INFO's, or it starts again from 2.
 5. The whole file's SHA-256 must be FILE_INFO's.
 6. "apply": the tar's manifest.json, its Ed25519 signature (manifest.sig) when given the key, its
-   version and the version it starts from. A file that fails is refused, with the reason.
+   version and the version it starts from. A file that fails is refused at once, with the reason (an
+   UpdateError: the same bytes fail the same way). An error of the Pi's own (an OSError such as /data
+   full, `local_error` here) sends nothing and is tried again on the next run, at most LOCAL_TRIES
+   times for one offer, then refused with "local: <the error>" (decided on #58, question 8).
 7. RESULT "applied", then the restart into the new slot on trial, its status (on trial), the health
    check, and RESULT "confirmed" or "rolled back", then its status again.
 
@@ -80,6 +84,10 @@ NOT_FROM = ("the running slot's {part} partition is not {start}: "
 BAD_SIGNATURE = "the signature does not match the Pi OS signing key"
 NO_MEMBER = "the update has no {need}"
 NOT_A_VERSION = "not a version: {text!r}"
+# His apply's start for a file that is not a tar; it goes on with tarfile's own text in brackets.
+BAD_FILE = "bad_file: not an update tar"
+# fetch's own: the runs an error of the Pi's (not the file's) is tried before the offer is refused.
+LOCAL_TRIES = 3
 MEMBERS = ("manifest.json", "manifest.sig", "boot.delta", "root.delta")
 
 
@@ -232,11 +240,12 @@ class Pi:
             self.state = json.loads(self.state_path.read_text())
         else:
             self.state = {"version": version, "slot": slot, "trial": False, "last": 0, "last_version": "",
-                          "handled": {}, "pending": None}
+                          "handled": {}, "pending": None, "tries": {}}
             self.save()
         # "trial": on trial, the new slot not yet kept. "tryboot": this boot was started by tryboot, which
         # `status` reports as its "trial" until the Pi next restarts, also once `confirm` has kept the slot.
         self.state.setdefault("tryboot", self.state["trial"])
+        self.state.setdefault("tries", {})
 
     def save(self):
         self.state_path.write_text(json.dumps(self.state, sort_keys=True))
@@ -287,8 +296,8 @@ def check_update(data: bytes, info: dict, pubkey: Path | None, running: str):
             manifest_raw = tar.extractfile("manifest.json").read()
             signature = tar.extractfile("manifest.sig").read()
     except (tarfile.TarError, KeyError, AttributeError):
-        # Not an UpdateError in his apply (tarfile's own), so not his words: docs/pi-os-update.md.
-        return "not an update file"
+        # His apply raises UpdateError("bad_file: not an update tar (...)") for it.
+        return BAD_FILE
     if pubkey is not None:
         from cryptography.exceptions import InvalidSignature
         from cryptography.hazmat.primitives import serialization
@@ -316,8 +325,9 @@ def check_update(data: bytes, info: dict, pubkey: Path | None, running: str):
 
 
 def fetch(client: OsClient, pi: Pi, pubkey: Path | None = None, healthy: bool = True,
-          budget: int | None = None) -> str:
-    """One run of `cranium-update fetch`. Returns what happened."""
+          budget: int | None = None, local_error: OSError | None = None) -> str:
+    """One run of `cranium-update fetch`. Returns what happened. `local_error`: apply fails this run with
+    an error of the Pi's own, as an OSError (/data full) would, once the file is read and checked."""
     s = pi.state
     if s["pending"] is not None:
         p = s["pending"]
@@ -331,8 +341,9 @@ def fetch(client: OsClient, pi: Pi, pubkey: Path | None = None, healthy: bool = 
     generation = info["generation"]
     if str(generation) in s["handled"]:
         return "handled already"
-    # apply refuses every update in a boot that tryboot started: wait for the restart, unanswered.
-    if s["tryboot"]:
+    # apply refuses while a trial is undecided: wait, unanswered. A trial confirm has kept is decided,
+    # also in the boot tryboot started (s["tryboot"]), so the next update goes in at once.
+    if s["trial"]:
         return "trial boot"
 
     # Not for this Pi: said at once, before any of it is read, in the words his apply would use.
@@ -362,12 +373,21 @@ def fetch(client: OsClient, pi: Pi, pubkey: Path | None = None, healthy: bool = 
         raise LinkError("the file does not match the board's SHA-256")
 
     reason = check_update(data, info, pubkey, s["version"])
+    if reason is None and local_error is not None:
+        # Not the file's fault: no RESULT, the file kept, tried again next run, a few times at most.
+        tries = s["tries"].get(str(generation), 0) + 1
+        s["tries"][str(generation)] = tries
+        pi.save()
+        if tries < LOCAL_TRIES:
+            return "try again"
+        reason = f"local: {local_error.strerror or local_error}"
     if reason is not None:
         pi.send_result(client, REFUSED, generation, info["version"], reason)
         part.unlink()
         return "refused"
 
     # apply: the spare slot written, then the restart into it on trial.
+    s["tries"].pop(str(generation), None)
     pi.send_result(client, APPLIED, generation, info["version"])
     part.unlink()
     old_version, old_slot = s["version"], s["slot"]

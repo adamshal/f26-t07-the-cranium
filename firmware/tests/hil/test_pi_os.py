@@ -19,6 +19,7 @@ Every key here is made by the test, in a temporary directory, and thrown away wi
 `cryptography` package (the nRF Connect SDK's Python has it).
 """
 
+import errno
 import hashlib
 import io
 import json
@@ -117,13 +118,14 @@ class Base(unittest.TestCase):
         return fields(result.stdout)
 
     def fetch(self, pi: sim.Pi, offer: bool = True, healthy: bool = True, budget=None, flip_every=0,
-              messages_every=0, pubkey=True, busy_every=0) -> tuple[str, dict, dict, sim.OsClient]:
+              messages_every=0, pubkey=True, busy_every=0,
+              local_error=None) -> tuple[str, dict, dict, sim.OsClient]:
         extra = (("--offer",) if offer else ()) + (("--busy-every", str(busy_every)) if busy_every else ())
         transport = dsim.HarnessTransport(HARNESS, self.card, flip_every, extra)
         messages = dsim.message_link(transport)
         client = sim.OsClient(transport, session=0x0505, messages=messages, messages_every=messages_every)
         try:
-            outcome = sim.fetch(client, pi, self.pub if pubkey else None, healthy, budget)
+            outcome = sim.fetch(client, pi, self.pub if pubkey else None, healthy, budget, local_error)
         except dsim.BoardError as e:
             outcome = f"board: {e.name}"
         finally:
@@ -191,9 +193,9 @@ class FetchTests(Base):
         outcome, _, board, _ = self.fetch(pi)
         self.assertEqual((outcome, board["result"]), ("handled already", "confirmed"))
 
-    def test_the_next_update_waits_for_the_restart_after_a_trial(self):
-        """A boot that tryboot started takes no update, also once its trial was kept (apply refuses):
-        the next offer waits, unanswered and unread, for the first run after the Pi restarts."""
+    def test_the_next_update_goes_in_the_same_boot_once_the_trial_is_kept(self):
+        """Once confirm has kept the slot, the trial is decided: the next offer installs in that same
+        boot, though status says trial until the Pi restarts (#58, question 7)."""
         self.download(update_file(self.key, "1.1.0", "1.0.0"), "1.1.0", "1.0.0")
         pi = sim.Pi(self.dir / "pi", "1.0.0")
         self.assertEqual(self.fetch(pi)[0], "confirmed")
@@ -201,14 +203,19 @@ class FetchTests(Base):
         data = update_file(self.key, "1.2.0", "1.1.0", seed=2)
         self.assertEqual(self.download(data, "1.2.0", "1.1.0", "--job", 2)["result"], "ok")
         outcome, counts, board, _ = self.fetch(pi)
+        self.assertEqual((outcome, board["result"], board["read"]), ("confirmed", "confirmed", str(len(data))))
+        self.assertEqual(counts["refused"], "0")
+        self.assertEqual((pi.state["version"], pi.state["slot"]), ("1.2.0", "a"))
+
+    def test_an_undecided_trial_takes_no_update(self):
+        """While a trial is on (confirm has not kept or rolled it back), apply refuses: the offer waits,
+        unanswered and unread."""
+        self.download(update_file(self.key, "1.2.0", "1.1.0"), "1.2.0", "1.1.0")
+        pi = sim.Pi(self.dir / "pi", "1.0.0")
+        pi.state.update(version="1.1.0", slot="b", trial=True, tryboot=True)
+        outcome, counts, board, _ = self.fetch(pi)
         self.assertEqual((outcome, board["result"], board["read"]), ("trial boot", "none", "0"))
         self.assertEqual(counts["refused"], "0")
-        # Its status says trial, with the slot it runs the default one: off trial, for the board.
-        self.assertEqual((board["os_version"], board["os_slot"], board["os_trial"]), ("1.1.0", "b", "0"))
-        pi.restart()
-        outcome, _, board, _ = self.fetch(pi)
-        self.assertEqual((outcome, board["result"], board["read"]), ("confirmed", "confirmed", str(len(data))))
-        self.assertEqual((pi.state["version"], pi.state["slot"]), ("1.2.0", "a"))
 
     def test_a_restart_during_a_trial_not_kept_is_refused(self):
         """The stand-in does not model the rollback such a restart brings, so it refuses it."""
@@ -256,6 +263,42 @@ class FetchTests(Base):
         outcome, _, board, _ = self.fetch(sim.Pi(self.dir / "pi", "1.1.0"))
         self.assertEqual((outcome, board["result"]), ("refused", "refused"))
         self.assertEqual(board["reason"], "1.1.0 is not newer than the runn")
+
+    def test_a_file_that_is_not_a_tar_is_refused_at_once(self):
+        """The file's fault, not the Pi's: the same bytes fail the same way, so RESULT refused at once
+        (#58, question 8), in his apply's words."""
+        data = random.Random(7).randbytes(20_000)
+        self.download(data, "1.1.0", "1.0.0")
+        pi = sim.Pi(self.dir / "pi", "1.0.0")
+        outcome, _, board, _ = self.fetch(pi)
+        self.assertEqual((outcome, board["result"], board["read"]), ("refused", "refused", str(len(data))))
+        self.assertEqual(board["reason"], sim.BAD_FILE)
+        self.assertEqual(pi.state["version"], "1.0.0")
+
+    def test_an_error_of_the_pis_own_is_tried_again_then_refused(self):
+        """An OSError (here /data full) is the Pi's, not the file's: no RESULT and the file kept, for
+        LOCAL_TRIES runs; then refused with "local: ..." so the job does not wait out its timeout."""
+        data = update_file(self.key, "1.1.0", "1.0.0")
+        self.download(data, "1.1.0", "1.0.0")
+        pi = sim.Pi(self.dir / "pi", "1.0.0")
+        full = OSError(errno.ENOSPC, "No space left on device")
+        for _ in range(sim.LOCAL_TRIES - 1):
+            outcome, counts, board, _ = self.fetch(pi, local_error=full)
+            self.assertEqual((outcome, board["result"]), ("try again", "none"))
+            self.assertEqual(counts["refused"], "0")
+            self.assertTrue(list((self.dir / "pi").glob("*.part")))
+        outcome, _, board, _ = self.fetch(pi, local_error=full)
+        self.assertEqual((outcome, board["result"]), ("refused", "refused"))
+        self.assertEqual(board["reason"], "local: No space left on device")
+
+    def test_an_error_of_the_pis_own_that_clears_installs(self):
+        data = update_file(self.key, "1.1.0", "1.0.0")
+        self.download(data, "1.1.0", "1.0.0")
+        pi = sim.Pi(self.dir / "pi", "1.0.0")
+        self.assertEqual(self.fetch(pi, local_error=OSError(errno.EIO, "Input/output error"))[0], "try again")
+        outcome, _, board, _ = self.fetch(pi)
+        self.assertEqual((outcome, board["result"]), ("confirmed", "confirmed"))
+        self.assertEqual(pi.state["tries"], {})
 
     def test_a_bad_signature_is_refused(self):
         (self.dir / "other").mkdir()

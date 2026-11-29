@@ -326,10 +326,9 @@ class EndToEnd(Base):
                                                    reboot=False, log=lambda _: None), "b")
             self.assertTrue(self.result(client, "applied", info))
 
-    def test_the_next_update_waits_for_the_restart_after_a_kept_trial(self):
-        """His apply refuses in a boot that tryboot started, also once confirm has kept the slot, so
-        fetch takes no offer while status says trial (docs/pi-os-update.md, step 3): the file waits on
-        the board, with no result, and installs after the Pi's restart."""
+    def test_the_next_update_installs_in_the_same_boot_once_the_trial_is_kept(self):
+        """His apply refuses only while a trial is undecided (#58, question 7): once confirm has kept the
+        slot, the next offer installs in that same boot, though status says trial until the restart."""
         self.download(self.make("1.1.0"), "1.1.0", "1.0.0")
         with self.link() as (client, sender, _):
             info, data = self.read_all(client)
@@ -339,30 +338,20 @@ class EndToEnd(Base):
             self.assertTrue(self.result(client, "applied", info))
         self.versions["b"] = "1.1.0"
         self.boot_from("b", tryboot=True)
+        # Before confirm has run, the trial is undecided: apply refuses.
+        with self.assertRaises(self.ota.UpdateError) as refused:
+            self.ota.apply_update(self.card, self.conf, str(served), reboot=False, log=lambda _: None)
+        self.assertIn("this boot is a trial", str(refused.exception))
         self.assertEqual(self.ota.confirm(self.card, self.conf, reboot=False, log=lambda _: None,
                                           check=lambda conf, log: True), "confirmed")
         with self.link() as (client, sender, _):
             self.assertTrue(self.result(client, "confirmed", info))
 
-        # The next release, a delta from 1.1.0, reaches the board in that same boot.
+        # The next release, a delta from 1.1.0, reaches the board in that same boot and installs.
         update = self.make("1.10.0", delta_from="1.1.0")
         self.download(update, "1.10.0", "1.1.0")
         s = self.ota.status(self.card)
         self.assertEqual((s["slot"], s["default"], s["trial"], s["pending"]), ("b", "b", True, None))
-        with self.assertRaises(self.ota.UpdateError) as refused:
-            self.ota.apply_update(self.card, self.conf, str(update), reboot=False, log=lambda _: None)
-        self.assertIn("this boot is a trial", str(refused.exception))
-        # So fetch sends its status and nothing else: still offered, no result for it.
-        with self.link() as (client, sender, _):
-            self.say_status(sender)
-            info = client.file_info()
-            self.assertEqual((info["state"], info["version"], info["result"]), (sim.OFFERED, "1.10.0", 0))
-        self.assertEqual((self.board["os_slot"], self.board["os_trial"], self.board["os_version"]),
-                         ("b", "0", "1.1.0"))
-
-        # After the restart, slot B from [all]: the same offer installs into slot A.
-        self.boot_from("b", tryboot=False)
-        self.assertEqual(self.ota.confirm(self.card, self.conf, reboot=False, log=lambda _: None), "normal")
         with self.link() as (client, sender, _):
             self.say_status(sender)
             info, data = self.read_all(client)
@@ -372,6 +361,7 @@ class EndToEnd(Base):
                                                    log=lambda _: None), "a")
             self.assertTrue(self.result(client, "applied", info))
         self.assertEqual(self.board["result"], "applied")
+        self.assertEqual(self.card.load_state()["pending"]["slot"], "a")
 
     def refused(self, update: Path) -> str:
         """apply refuses what the board served: RESULT refused, with apply's own words."""
@@ -392,6 +382,12 @@ class EndToEnd(Base):
 
     def test_signed_with_another_key_is_refused(self):
         self.assertIn("signature does not match", self.refused(self.make("1.1.0", key=self.stranger)))
+
+    def test_a_file_that_is_not_a_tar_is_refused(self):
+        """His apply's bad_file refusal (#58, question 8): RESULT refused at once, with its words."""
+        junk = self.dir / "junk.update"
+        junk.write_bytes(b"not a tar at all" * 1000)
+        self.assertTrue(self.refused(junk).startswith("bad_file: not an update tar"))
 
     def test_not_newer_is_refused(self):
         self.versions["a"] = "1.2.0"

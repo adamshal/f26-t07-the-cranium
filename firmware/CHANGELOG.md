@@ -61,7 +61,8 @@ download, "offered", "fetched" (bytes the Pi has read) and "applied", and ends S
 update (or says it runs that version off trial), FAILED when it refuses or rolls it back, with its reason. The
 heartbeat's `pi` gains `os`: the Pi's version, slot and last result, and the file's state, result and progress. The
 Pi counts as on trial only while the slot it runs is not its default one, as `cranium-update status` says `trial` for
-the whole boot that tryboot started; no new offer is taken in such a boot, as his `apply` refuses there.
+the whole boot that tryboot started. The Pi takes the next offer in that same boot once `confirm` has kept the slot,
+and none while a trial is undecided, as his `apply` refuses then. The update file waits on the SD card.
 
 **Plays** (`CONFIG_APP_PI_PLAYS`: on in the Pi build, `pi_delta.conf`; off in the default build, whose `[PI]` lines stay
 on the serial console as `docs/pi-link.md` says). Each `np` the Pi reports goes to the cloud as
