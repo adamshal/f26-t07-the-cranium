@@ -94,17 +94,17 @@ export const MIX_TABS = Object.freeze(['sessions', 'transitions', 'library', 'li
 export const MIXES_EYEBROW = 'Your mixes, remembered';
 export const MIXES_TITLE = 'Find your next great mix.';
 export const MIXES_LEDE = 'A home for the tracks, transitions and happy accidents of every set.';
-export const NOT_BUILT = 'Not built yet';
+// What your board needs to send what you play (console 2.29.0, firmware 1.20.1).
+export const NEEDS_FIRMWARE = 'Needs firmware 1.20.1';
 export const WHY_EMPTY =
-  'Why it is empty: your board does not send what you play. That needs the Raspberry Pi to record the tracks Mixxx ' +
-  'plays and the board to pass them on, and neither is built yet. Nothing here is made up in the meantime.';
-export const MIXES_NOTE =
-  'When it is built, only what you played is kept: track names and times, never the music itself.';
+  'Why it is empty: your board has not sent what you played. The Raspberry Pi records the tracks Mixxx plays and ' +
+  'the board passes them on from firmware 1.20.1. Nothing here is made up in the meantime.';
+export const MIXES_NOTE = 'Only what you played is kept: track names and times, never the music itself.';
 export const TEASER_TITLE = 'Good mixes happen. Great ones get remembered.';
 export const TEASER_EYEBROW = 'After the last track';
 export const TEASER_TEXT =
-  'Your sessions, your transitions and the tracks you keep coming back to will live here, once your board ' +
-  'can tell this site what you played. That part is not built yet.';
+  'Your sessions, your transitions and the tracks you keep coming back to live here once your board tells this ' +
+  'site what you played. That needs firmware 1.20.1 on your board.';
 export const TEASER_MORE = 'What is coming';
 // The Overview's part about the boards, and the foot of every page.
 export const BOARDS_EYEBROW = 'Your boards, at a glance';
@@ -765,6 +765,24 @@ export function restartWeek(health, nowMs) {
     else day.expected += 1;
   }
   return days;
+}
+
+/**
+ * The week's restarts in one line of plain words, under the strip that draws them (console 2.31.1): "No restarts
+ * this week", "1 restart this week, expected", "3 restarts this week: 2 unexpected". Expected and unexpected only, as
+ * the strip; no cause.
+ */
+export function restartSummary(health) {
+  const restarts = health?.restarts7d ?? [];
+  if (restarts.length === 0) return 'No restarts this week';
+  // The list stops at 50 (health.mjs LISTED); the count of unexpected restarts does not.
+  const listed = restarts.filter((restart) => restart.unexpected).length;
+  const unexpected = Math.max(listed, health.unexpectedRestarts7d ?? 0);
+  const total = restarts.length - listed + unexpected;
+  const count = plural(total, 'restart');
+  if (unexpected === 0) return `${count} this week, ${total === 1 ? 'expected' : 'all expected'}`;
+  if (unexpected === total) return `${count} this week, ${total === 1 ? 'unexpected' : 'all unexpected'}`;
+  return `${count} this week: ${unexpected} unexpected`;
 }
 
 /** Wi-Fi signal in a word, or ''. */

@@ -761,18 +761,9 @@ test('fleet: the Events and Diagnostics pages have a history of every kind to sh
   const withDiag = devices.filter((device) => device.diag !== null);
   assert.equal(withDiag.length, 1);
   // The board with diagnostics reports its own name with them; the others are their thing names alone.
-  // Two of the five are nRF5340 DKs, which never connect (the Fleet page has them). Three more, on 1.13.0,
-  // are on the Map page with the board that took 1.13.0 in the staged rollout (campusMap in preview.mjs).
-  assert.deepEqual(devices.map((device) => device.name).sort(), [
-    'CRVIHAAN01',
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-    null,
-  ]);
+  // Three more, on 1.13.0, are on the Map page with the board that took 1.13.0 in the staged rollout
+  // (campusMap in preview.mjs).
+  assert.deepEqual(devices.map((device) => device.name).sort(), ['CRVIHAAN01', null, null, null, null, null]);
   assert.equal(withDiag[0].name, 'CRVIHAAN01');
   assert.ok(events.some((event) => event.what === 'named' && event.text === 'Reported its name CRVIHAAN01'));
   assert.equal(withDiag[0].diag.channel, 11);
@@ -1127,18 +1118,21 @@ test('each scenario is in the state its name promises', async (t) => {
 
   state = await look('revoked');
   assert.deepEqual(state.releases, ['2.0.0+0 revoked', '1.2.3+5 active', '1.2.3+4 active']);
+  // One deployment per board for each version: two boards in one would go to a canary first.
   assert.deepEqual(
     state.deployments.map((deployment) => `${deployment.version} ${deployment.status}`),
-    ['2.0.0+0 CANCELED', '1.2.3+5 COMPLETED']
+    ['2.0.0+0 CANCELED', '2.0.0+0 CANCELED', '1.2.3+5 COMPLETED', '1.2.3+5 COMPLETED']
   );
-  assert.deepEqual(pick(state.deployments[0].counts, 'canceled', 'queued', 'inProgress'), {
-    canceled: 2,
-    queued: 0,
-    inProgress: 0,
-  });
-  const phases = (detail) => detail.executions.map((execution) => execution.phase).sort();
-  assert.deepEqual(phases(state.details[0]), ['cancelled', 'cancelled']);
-  assert.deepEqual(phases(state.details[1]), ['declined', 'succeeded']);
+  for (const deployment of state.deployments.slice(0, 2)) {
+    assert.deepEqual(pick(deployment.counts, 'canceled', 'queued', 'inProgress'), {
+      canceled: 1,
+      queued: 0,
+      inProgress: 0,
+    });
+  }
+  const phases = (details) => details.flatMap((detail) => detail.executions.map((execution) => execution.phase)).sort();
+  assert.deepEqual(phases(state.details.slice(0, 2)), ['cancelled', 'cancelled']);
+  assert.deepEqual(phases(state.details.slice(2, 4)), ['declined', 'succeeded']);
   // One board online, one switched off half an hour ago, one that never reported.
   const [first, second, third] = state.preview.boards.map((board) =>
     state.devices.find((device) => device.thing === board.thing)
@@ -1146,7 +1140,7 @@ test('each scenario is in the state its name promises', async (t) => {
   assert.deepEqual([first.online, second.online, third.online], [true, false, false]);
   assert.deepEqual([first.fw.version, second.fw.version, third.fw], ['1.2.3+5', '1.2.3+4', null]);
   assert.deepEqual([first.ota.last, second.ota.last, third.lastSeen], ['cancelled', 'cancelled', null]);
-  assert.equal(state.audit.length, 7);
+  assert.equal(state.audit.length, 9);
   assert.deepEqual(pick(state.audit[0], 'action', 'target', 'outcome'), {
     action: 'firmware.revoke',
     target: '2.0.0+0',
@@ -1431,8 +1425,8 @@ test('fleet: boards around a campus are on the map, one moved, one heard too few
     .filter((device) => device.position === null)
     .map((device) => core.unplacedReason(device).code)
     .sort();
-  // CRVIHAAN01 and the board on 1.9.0 send no scan; the two nRF5340 DKs have no Wi-Fi; one board heard one access point.
-  assert.deepEqual(reasons, ['bluetooth', 'bluetooth', 'no_scan', 'no_scan', 'too_few']);
+  // CRVIHAAN01 and the board on 1.9.0 send no scan; one board heard one access point.
+  assert.deepEqual(reasons, ['no_scan', 'no_scan', 'too_few']);
 
   const moved = placed.find((device) => device.position.lon < -75.2);
   const history = await api.positions(moved.thing);

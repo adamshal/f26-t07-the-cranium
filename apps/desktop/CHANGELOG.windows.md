@@ -4,6 +4,43 @@ One entry per version, newest first; the version is `extraMetadata.version` in `
 released version is tagged `desktop-windows-v<version>` ([docs/versions.md](../../docs/versions.md)). The first
 paragraph is what a release says.
 
+## 0.1.21
+
+Pages on screen stay there through console updates, and a page always comes with its security policy.
+
+- Two console deploys while the app stayed open deleted the files of the pages on screen, so Admin mode (`/admin`) or the customer site then answered Not found until Reload. An update now keeps the files of the bundle the window shows when the files are deleted (`store.update(consoleUrl, { keeping: () => launched })`), and an update that joins one under way keeps its caller's too, as the iPhone and Mac apps keep theirs. A Reload still choosing its bundle when the files go waits for the deletion, or the deletion for it, so the bundle it shows is the one kept (#331).
+- A page asked for by its file's own address (`/admin/index.html`, `/index.html`) came whole with no Content-Security-Policy. The app now serves a page only through its route, with the route's policy, and answers any other `.html` with Not found (`lib/manifest.mjs` `resolveRequest`), as the phone and Mac apps do (#333).
+
+## 0.1.20
+
+One board type (console 2.31.2 and later): the nRF5340 DK is set aside, and the pages no longer mark a board as "Bluetooth only".
+
+Nothing of the app changed but its version and a comment in `src/lib/serial-ports.mjs`, which names the nRF7002 DK alone: the pages are the console's, and the app loads them as before.
+
+## 0.1.19
+
+Vitals (console 2.31.0 and later): a new page under Monitoring shows how the boards are doing over 7, 30 or 90 days, from what they already send: the share of boards with no crash, the share of the time they were connected, the share on the newest release, restarts, connection drops and memory that ran low, by day, by board and by version. A board's vitals add its Wi-Fi signal, lowest free heap and longest uptime of the last 7 days.
+
+Nothing of the app changed but its version: the pages are the console's, and the app loads them as before.
+
+## 0.1.18
+
+Our own Issues (console 2.30.3 and later): under Crashes, a tab beside Memfault's issues lists the boards' crashes, faults and stuck restarts grouped by what went wrong, with how often, on which boards and versions, and whether one came back after a fix. The customer pages' Connect device and empty journal now say that the tracks from the Raspberry Pi are built and need firmware 1.20.1 on the board.
+
+Nothing of the app changed but its version: the pages are the console's, and the app loads them as before.
+
+## 0.1.17
+
+A canary's time limit (console 2.30.1 and later): the rollout dialogs and New deployment have a Canary time limit, and a rollout whose canary has not confirmed in time stops and says why.
+
+Nothing of the app changed but its version: the pages are the console's, and the app loads them as before.
+
+## 0.1.16
+
+Raspberry Pi images from the console (2.30.0 and later): the Firmware page lists them, deploys one to the boards wired to a Pi with what each would download, and follows each board's progress; the Devices list marks the boards with a Pi. A package is uploaded from the console's website, since the app's pages may talk to the console alone.
+
+Nothing of the app changed but its version: the pages are the console's, and the app loads them as before.
+
 ## 0.1.15
 
 The app reads only well-formed answers from a board over Bluetooth. Its CBOR reader took a "break" byte where none may stand (inside a list or map of known length, or after a tag) as a value, read a number as part of a text string sent in pieces, and took a key named "__proto__" as the shape of the whole answer instead of as a key. Each of these is now refused as a reading error, as other malformed answers already were; what Zephyr's MCUmgr sends reads as before.

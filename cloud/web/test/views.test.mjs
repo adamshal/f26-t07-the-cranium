@@ -128,7 +128,7 @@ function everyPage(state, actions) {
 }
 
 const error = (status, code, message) => new core.ApiError(status, code, message, { requestId: 'req-9' });
-const escaped = (text) => text.replace(/[.+?()]/g, '\\$&');
+const escaped = (text) => text.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
 
 // Drawing.
 
@@ -824,7 +824,7 @@ test('on a phone the Devices page opens with a strip of figures that lead nowher
   const devices = page(views.devicesView, await consoleState(WORLD));
   const strip = one(devices, 'div.glance');
   assert.equal(strip.getAttribute('role'), 'group');
-  assert.deepEqual(all(strip, 'span.glance-label').map(textOf), ['Online', 'Offline', 'Bluetooth only', 'Updating']);
+  assert.deepEqual(all(strip, 'span.glance-label').map(textOf), ['Online', 'Offline', 'Updating']);
   assert.deepEqual(
     all(strip, 'a').map((link) => link.getAttribute('href')),
     ['#/deployments']
@@ -1980,6 +1980,7 @@ test('the sections keep their place: each link holds the room its name takes in 
       'Deployments',
       'Alerts',
       'Crashes',
+      'Vitals',
       'Diagnostics',
       'Events',
       'Reports',
@@ -2031,6 +2032,7 @@ test('on a phone four sections are tabs and the rest are under More, in a sheet 
       '#/map',
       '#/firmware',
       '#/memfault',
+      '#/vitals',
       '#/diagnostics',
       '#/events',
       '#/reports',
@@ -3734,7 +3736,7 @@ test('a board that goes offline during an update is told as that wherever the up
     // On the overview too.
     const overview = page(views.overviewView, await consoleState(world(phase, state, false, progress)));
     const line = one(overview, 'li.board-run');
-    assert.match(textOf(line), new RegExp(title.replace(/[.+]/g, '\\$&')), phase);
+    assert.match(textOf(line), new RegExp(escaped(title)), phase);
     assert.match(textOf(one(line, 'span.board-run-note')), /Last seen 10 min ago\.$/, phase);
     assert.equal(all(line, 'div.meter').length, 0, phase);
     assert.equal(all(line, 'p.board-run-figure').length, 0, phase);

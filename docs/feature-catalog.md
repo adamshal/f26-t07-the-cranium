@@ -1,10 +1,10 @@
 # Cranium IoT platform: feature catalog
 
-As of 2026-11-12. Every feature of the platform, kept up to date as features merge, as a reference for building other IoT devices.
+As of 2026-11-28. Every feature of the platform, kept up to date as features merge, as a reference for building other IoT devices.
 
 ## How to use this catalog
 
-Cranium is a complete IoT fleet platform: firmware on Nordic nRF7002 DK and nRF5340 DK boards, a cloud console on AWS, phone and desktop apps, and a customer website. Every feature here can be lifted into a new IoT product.
+Cranium is a complete IoT fleet platform: firmware on Nordic nRF7002 DK boards, a cloud console on AWS, phone and desktop apps, and a customer website. Every feature here can be lifted into a new IoT product.
 
 - **Firmware** (`firmware/`): Zephyr / nRF Connect SDK app, MCUboot bootloader, AWS IoT over Wi-Fi, Bluetooth update and offline mode.
 - **Cloud and console** (`cloud/`): AWS SAM stack (API, IoT jobs, device shadow, state table) and the team console at console.craniumiot.com.
@@ -25,6 +25,8 @@ The firmware is one Zephyr application (`firmware/app`) behind MCUboot, document
 | Stuck detection | Restarts a board whose Wi-Fi chip or update hangs, and reports why | 1.7.0 | `src/policy/stuck_policy.h` | Watch progress, not just liveness |
 | Golden image | One sealed image in external flash that only the bootloader restores, from a button held at boot | 1.x | README "Golden image", `sysbuild/mcuboot/golden` | The last way back with no laptop, Wi-Fi or cloud |
 | Golden image promotion | Replaces the golden image over the air with a record signed by an offline golden key; the bootloader checks it, keeps a counter that only goes up, and seals only the confirmed image that runs | 1.19.3 | README "Golden image", `golden/src/golden_record.h`, `src/ota/golden_promote.c`, `tools/golden_promote.py` | A second key for the way back, so a stolen image key cannot change it; needs one debug-port flash of the bootloader per board |
+| Pi OS updates (tryboot) | Downloads the Pi's own A/B update file (Demetrius's tryboot design) onto the SD card's file area with resume, checks its SHA-256 as read back, and offers it to the Pi over its link (FILE_INFO, FILE_READ); the Pi says what it runs (its `cranium-update status` line, as a message) and how the update went (RESULT: applied, confirmed, rolled back, refused), which ends the `pi_os` job; the heartbeat's `pi.os` carries both | 1.20.0 (on #58, not yet on hardware; needs the Pi's `cranium-update fetch`) | `docs/pi-os-update.md`, `src/pi/pi_os.c`, `src/pi/pi_dlink.c`, `tools/pi_os_sim.py` | Any target that applies its own signed update and only needs the file and a channel back; the file area, frames and job decisions are plain C with host tests |
+| Pi delta updates | Keeps the Raspberry Pi's image on an SD card and brings it up to date by downloading only the blocks whose hash changed (signed block manifest, HTTP ranges, each block checked before it is written, resume after a power cut); the Pi takes the changed blocks over its message link, SPI (INFO, MANIFEST, CHANGED, READ); the board reports its card (`pi`: state, version, generation, progress) with every heartbeat, which the console reads | 1.20.0 (on #58, not yet on hardware) | `docs/pi-delta-update.md`, `src/pi/`, `tools/pi_image.py`, `tools/pi_delta_sim.py` | Any device that must update a large image over a slow link; the manifest, card layout and protocol are plain C with host tests |
 | Serial recovery | MCUboot takes an image over UART | 1.x | README "Serial recovery" | Needs neither Wi-Fi nor a debugger |
 | Factory mode | A board with no valid ID boots into setup, off the network | 1.x | README "Factory mode" | Clean provisioning path |
 | Serial console | Line commands: `STATUS`, `WIFI`, `CLOUD`, `KEYGEN`, `REBOOT`, `FACTORY_RESET`, `BT_PASSKEY` and more | 1.x | `src/console_cmd.c` | One command table, help text built in |
@@ -35,25 +37,29 @@ The firmware is one Zephyr application (`firmware/app`) behind MCUboot, document
 | Location by Wi-Fi | Reports the access points it hears, for a map position | 1.13.0 | README "Location by Wi-Fi" | No GPS needed |
 | Memfault | Reboot reasons, coredumps, hourly metrics and update events over the board's own AWS link | 1.14.0 | `src/mflt/`, README "Memfault" | Crash reporting without a second cloud link |
 | Bluetooth update | A phone or laptop uploads a signed image over BLE (SMP) in a window opened by Button 1; Button 2 closes it | 1.x | `src/bt/bt_ota.c`, README "Firmware update over Bluetooth" | Passkey pairing, no bonds kept, three failed pairings close the window |
-| Board's own passkey | A 6-digit passkey kept in protected storage, for boards with no cloud | 1.x | `src/bt/bt_passkey.c` | Locks after 3 wrong tries |
+| Board's own passkey | The nRF7002 DK's own 6-digit passkey for offline mode (from 1.19.0), drawn on the board by `BT_OFFLINE\|NEW` or stored with `BT_PASSKEY`, kept in protected storage | 1.x | `src/bt/bt_passkey.c` | Locks after 3 wrong tries |
 | Offline mode | With no Wi-Fi or cloud, a paired phone reads the board's status and accepts a waiting update | 1.19.0 | `src/bt/bt_offline.c` | Own GATT service, authenticated link only |
 | Listening sessions | Sends what is played to the cloud for the customer site | 1.18.0 | README "Sessions" | Product-specific telemetry over MQTT |
-| LED and button language | Fixed patterns for every state on both DKs | 1.x | `docs/led-guide.md`, README "Buttons" | One table a customer can read |
+| Plays from the Pi | Forwards each track Mixxx reports playing (the Pi's `np` message) to the cloud as a play, rate-limited, newest first when they come faster; the cloud dates it, as the board has no clock; in the build for a board wired to a Pi | 1.20.0 (on #58, not yet on hardware) | README "Plays", `src/pi/pi_link.c`, `src/cloud/sessions.c` | Forward a co-processor's JSON as it came, wrapped, and let the cloud check every field: no parser on a board short of flash |
+| LED and button language | Fixed patterns for every state on the nRF7002 DK | 1.x | `docs/led-guide.md`, README "Buttons" | One table a customer can read |
 | Memory budgets | Every build reports flash and RAM free per board; CI fails below the floors | — (#189) | `tools/memory_budget.py`, `tools/memory_budgets.json` | Catch growth before it reaches the board |
-| nRF5340 DK support | The same app as a Bluetooth-only board | 1.x | README "The nRF5340 DK" | Shows how to port to a board with no Wi-Fi |
+| nRF5340 DK support | On ice since 2026-11-27: the open draft PR "Bring back the nRF5340 DK" (tag `archive/nrf5340dk`) brings back the same app as a Bluetooth-only board | 1.x | `docs/versions.md` "On ice" | Shows how to port to a board with no Wi-Fi |
 
 ## Cloud and console features
 
-The cloud is one AWS SAM stack (`cloud/infra/template.yaml`): an HTTP API, AWS IoT Core jobs and device shadows, and three DynamoDB tables. The console at console.craniumiot.com is a single-page app (`cloud/web/src/site`) that the apps also host. Each topic has its own doc in `docs/`.
+The cloud is one AWS SAM stack (`cloud/infra/template.yaml`): an HTTP API, AWS IoT Core jobs and device shadows, and four DynamoDB tables (state, audit, events, and the live updates' connections). The console at console.craniumiot.com is a single-page app (`cloud/web/src/site`) that the apps also host. Each topic has its own doc in `docs/`.
 
 | Feature | What it does | Since | Where | Reuse notes |
 | --- | --- | --- | --- | --- |
 | Devices and board pages | Every board as it last reported: version, Wi-Fi, cloud, update state, boot diary, diagnostics | 1.x | `devices`, `device` pages | Reads the device shadow; no polling of boards |
 | Make golden | A release manager uploads a release's signed promotion record (checked against the golden public key and the release's image hash) and makes it golden on one board, a group or every board that runs it; each board's golden version on its page; both on the activity log | 2.27.7 | `cloud/api/src/handlers/golden.mjs`, Firmware page | The console verifies and never signs: the golden private key stays offline |
+| Raspberry Pi images | Upload a Pi image package from the website or phone apps (its header and signature checked before anything is stored; then direct to S3, and what arrived checked); deploy it as a `pi_delta` job to boards that report a Pi; what each would download, each board's progress, Pi marks on images and boards | 2.30.0, app upload 2.31.11 | `cloud/api/src/handlers/pi-images.mjs`, `lib/pi-images.mjs`, Firmware page | Needs firmware 1.20.0 built with `--pi`; a package of up to 5 GiB (one PUT) |
 | Board names | A label first, the hardware ID second, everywhere | 2.25.14 | console 2.25.14 | People recognise names, not IDs |
 | Console navigation | Sections in groups in the sidebar; on a phone a floating pill tab bar (Overview, Devices, Deploy, Alerts, More) whose corners follow the screen's; old addresses redirect | 2.28.0 | `views.js` `navView`, `core.js` `MOVED`, `app.css` "The frame", `docs/console-design.md` | Concentric radii from one token, `--radius-screen` |
 | Firmware releases | Upload a signed image; the console checks the signature and registers the version once | 1.x | `firmware` page, `scripts/firmware/upload-to-console.sh` | A version number is burned once uploaded |
+| Revoked releases stay off boards | Revoking a release refuses its image and cancels its unfinished deployments and its golden promotions not yet taken; revoking again finishes what an earlier revocation missed; once a minute the rollout tick cancels any golden promotion of a revoked release that is still open | 2.31.5 | `cloud/api/src/handlers/firmware.mjs` `revoke`, `handlers/golden-sweep.mjs`, `tick.mjs` | A backstop outside the request for what one request cannot close: a job listing that lags, a request cut off while its job is made |
 | Deployments and staged rollouts | Send a release to one board, a group or the fleet, in waves, with rollback to the last good | 1.x | `deployments`, `rollout`, `docs/mass-updates.md` | Built on AWS IoT jobs |
+| Canary time limit | A canary that has not confirmed within 6 minutes (3 to 30 per rollout) halts the rest and says what it was doing; one still visibly downloading or restarting gets longer; a deployment of several boards gets a canary too | 2.30.1 | `cloud/api/src/lib/fleet.mjs` `canaryClock`, `handlers/rollouts.mjs`, `docs/fleet.md` | Judge a hang by progress, not by time alone: a limit from measured update times, extended while the device reports progress |
 | Groups | Boards grouped by type and by hand; roll out or roll back per group | 1.x | Devices page | Groups by board type are automatic |
 | Activity log and audit | Every action and every board event, with what changed field by field | 2.13.1 | `activity`, `events`, `docs/audit-diff.md` | 62 action types, readable words |
 | Live updates | An open page hears of a board connecting, updating or failing as it happens | 2.4.0 | `docs/live.md` | WebSocket push, no refresh |
@@ -61,20 +67,23 @@ The cloud is one AWS SAM stack (`cloud/infra/template.yaml`): an HTTP API, AWS I
 | Fleet health score | One number 0 to 100 with its trend | 2.x | Overview, `docs/fleet-health.md` | Summarises the fleet at a glance |
 | Search and filters | The same search and filter bar on every long list | 2.12.0 | `docs/search-filters.md` | One shared component |
 | Compare two boards | Why one board behaves differently from another | 2.16.0 | `compare`, `docs/compare.md` | Side-by-side config and history |
+| Plays | What each board played on its Raspberry Pi, a table in play order on its page: title, artist, BPM, key, time played (until the next track, at most its length) and when, the track playing now marked. Console side only: the board side, firmware 1.20.1, is in review in draft PR #322, so no board on main's firmware sends plays | 2.29.0 | `plays.js`, `cloud/api/src/handlers/plays.mjs`, `docs/customer-data.md` "Plays" | Forward a co-processor's event whole and date it in the cloud when the device has no clock; derive durations from consecutive events |
 | Weekly reports | One page per week: how the fleet did, what was sent, what changed | 2.19.0 | `reports`, `docs/reports.md` | Generated, not hand-written |
 | Map | Boards placed by the Wi-Fi they hear | 2.x | `map` | Needs no GPS on the board |
 | Memfault page | Crashes and metrics from Memfault inside the console | 2.x | `memfault`, `docs/memfault.md` | Nav label: Crashes |
+| Issues (our own) | Crashes, faults and stuck restarts grouped by signature from the boards' own events: counts, boards, versions, fixed and regressed | 2.30.3 | `cloud/api/src/lib/issues.mjs`, `handlers/issues.mjs`, `issues-page.js`, `docs/own-observability.md` | Needs only restart events with a reason; a fault's function or address joins the signature when the firmware sends it |
+| Vitals (our own) | Crash-free boards, connected time and the share on the newest release over 7, 30 or 90 days, by day, board and version (cohorts); a board's days with its signal, lowest free heap and longest uptime | 2.31.0 | `cloud/api/src/lib/vitals.mjs`, `handlers/vitals.mjs`, `vitals-page.js`, `docs/own-observability.md` | From the events and samples boards already send; samples are kept 7 days, so signal and memory reach back a week |
 | Diagnostics and serial console | Read a board's diagnostics; talk to it over USB from the browser | 2.x | `diagnostics`, `serial` | Web Serial in Chrome, native serial in apps |
-| Board setup | First-time setup of an nRF7002 DK or nRF5340 DK over USB | 2.x | `setup`, `docs/new-board-setup.md` | Guided, step by step |
+| Board setup | First-time setup of an nRF7002 DK over USB | 2.x | `setup`, `docs/new-board-setup.md` | Guided, step by step |
 | Bluetooth update | Send a release to a board from a phone or laptop over BLE | 2.x | `bluetooth` | Passkey relayed through the console |
-| Offline page | Read a board's status and accept an update with no network | 2.27.0 | `offline` | Opens from the sign-in screen; merging into Bluetooth (#202) |
+| Offline page | Read a board's status and accept an update with no network | 2.27.0 | `offline` | Opens from the sign-in screen; a page of its own beside Bluetooth (#202, which would have merged them, was closed) |
 | Accounts and roles | Release managers manage who signs in; only they see Team and Customers | 2.17.0 | `team`, `customers`, `docs/accounts.md` | Role checks on every write |
 | API tokens | Scoped tokens, e.g. upload-only for build machines | 2.x | `tokens` | Least privilege for CI |
 | Release notes and What's new | A tab per product and every version, from the CHANGELOGs | 2.25.5 | `history`, release notes | Built from the CHANGELOG's first paragraph |
 | Versions | One version per product; the last number for small changes | 2.x | `docs/versions.md` | Never the first number |
 | Database page | The console's own tables, read-only | 2.x | `database`, `docs/database.md` | For debugging |
 | Design system | Tokens v2 and shared components (cards, tables, buttons, badges, meters, dialogs) | 2.25.17 | `app.css`, `docs/console-design.md` | `ui-*` names, light and dark |
-| Deploy by tag | Pushing `console-v<version>` deploys the console through GitHub Actions | 2.x | `.github/workflows/deploy-console.yml` | No laptop deploys |
+| Deploy from `prod` | Only a commit on `prod` (and `main`) is deployed, by `cloud/deploy.sh` from a checkout of `prod`; only the owner starts a prod deploy, after approving its deploy package, and `console-v<version>` tags the deployed commit with the package's summary | 2.x | `cloud/deploy.sh`, `docs/release-flow.md`, `.github/workflows/deploy-console.yml` | A merge or a tag deploys nothing; testing happens on `main`; a release moves a branch forward |
 
 ## Apps
 
@@ -83,8 +92,8 @@ Every app is a thin native shell around the same web bundle, so a console change
 | App | Platform | Where | What the shell adds |
 | --- | --- | --- | --- |
 | iPhone | iOS, Swift, WKWebView | `apps/ios` | Bluetooth update and offline mode, Face ID sign-in, camera for QR, safe areas for the iPhone 17 Pro |
-| Android | Kotlin, WebView | `apps/android` | Bluetooth, USB serial to the board, camera, app updates from CI |
-| Desktop | Electron, Windows and Linux | `apps/desktop` | USB serial, keep-awake during long jobs, auto-update |
+| Android | Kotlin, WebView | `apps/android` | Bluetooth, USB serial to the board, camera, app updates from what is published on the console |
+| Desktop | Electron, Windows and Linux | `apps/desktop` | USB serial (Web Serial), Bluetooth, keep-awake during long jobs; it does not replace itself, but says when a newer build is out and opens its download |
 | Mac | macOS 13+, WKWebView | `apps/macos` | Native serial (IOKit, J-Link only), menus, file picker, radio sharing between windows |
 
 Bridge features, each named in the contract and checked by tests: `auth`, `biometric`, `ble`, `bleOffline`, `usb`, `camera`, `clipboard`, `share`, `open`, `haptics`, `keepAwake`, `settings`, `storage`, `appUpdate`.
@@ -93,8 +102,7 @@ Shared behaviour worth reusing:
 
 - **Built-in and downloaded bundle:** each app ships a copy of the web pages and also downloads the live ones. The built-in copy wins when it is newer, and an app falls back after two failed starts.
 - **One look:** no native screens redraw a console page (`docs/mobile-apps.md`, `docs/desktop-app.md`, `docs/mac-app.md`).
-- **Releases by tag:** pushing `ios-v<version>` or `android-v<version>` builds and publishes that app (`.github/workflows/release-apps.yml`). Apps 0.9.0 carry the Offline page.
-- **Coming:** Matter support in the phone apps, so the phone can commission and update the board over Matter (#198).
+- **Releases:** `.github/workflows/release-apps.yml` built and published an app for a pushed `ios-v<version>` or `android-v<version>` tag; it is disabled with the rest of GitHub Actions, so a tag builds nothing now, and the apps are published from a computer (`apps/android/build-release.sh`, `apps/ios/scripts/build-ipa.sh --publish`). Apps 0.9.0 carry the Offline page.
 
 ## Customer website
 
@@ -106,43 +114,27 @@ craniumiot.com is where device owners sign in and see their own boards and nothi
 | Admin mode | Team members open the console from the customer site | One domain for customers, one for the team |
 | Customer accounts | Release managers hand out accounts and boards from the console's Customers page | A customer sees only their boards |
 | My boards | Each board with a health dot, its week in a sentence, restarts by day, firmware and last report | Health in plain words, not raw metrics |
-| Product pages | Mixes, Now playing, play times and Your listening, from the board's sessions | Swap in your own product's telemetry |
+| Boards-first redesign | The Overview opens on the boards and their health in words, then the mixes; a floating tab bar and sheets shaped for the iPhone 17 Pro's corners | Same tokens and phone frame as the console |
+| Product pages | Mixes, Now playing, play times and Your listening, from the board's sessions or, from console 2.29.0, its plays (with BPM and key) | Swap in your own product's telemetry |
 | Public front page | What the product is and how updates work, readable without JavaScript | Plain HTML |
 | Shared design | The console's tokens, with the site's own dark sidebar | One design system, two products |
 
-## Matter over Thread and Raspberry Pi updates
+## Raspberry Pi updates
 
-Both extensions run on the one nRF7002 DK. Matter is a fixed rule: commissioner, Thread border router and Matter updates all on this board, in our own compact code.
+The Raspberry Pi beside an nRF7002 DK has no Wi-Fi: the board updates it. Matter over Thread on the same board, with our own Matter library, commissioner, Thread border router and OTA provider (never run on hardware), was dropped by the team on 2026-11-20 and archived on 2026-11-24: #198 and #240 are closed, and the tag `archive/matter-thread` keeps the work.
 
 ```text
-                     Matter                       Thread
- +----------------+  <------>  +--------------------------------+  <------>  +----------------+
- | Phone app      |            | nRF7002 DK                     |            | Thread devices |
- | iPhone/Android |            | Matter commissioner (own code) |            | lights, sensors|
- | Matter control |            | Thread border router to Wi-Fi  |            +----------------+
- +----------------+            | Matter node the phone sets up  |
-                               | OTA requestor and provider     |
-                               | Writes the Pi's SD card        |
-                               +--------------------------------+
-                                               |  SPI
-                                               v
-                                    +----------------------+
-                                    | Raspberry Pi         |
-                                    | no Wi-Fi, SD updates |
-                                    +----------------------+
+ +----------------+  AWS IoT job   +---------------------------------+   SPI   +----------------------+
+ | Console        |  ----------->  | nRF7002 DK                      |  ---->  | Raspberry Pi         |
+ | Pi image pkg   |                | fetches the changed blocks to   |         | no Wi-Fi, SD updates |
+ +----------------+                | its SD card                     |         +----------------------+
+                                   +---------------------------------+
 ```
-
-The phone sets the board up over Bluetooth, then talks Matter to it over Wi-Fi or Thread, including firmware updates. The board brings Thread devices onto its own network and serves them updates.
 
 | Feature | State | Where | Reuse notes |
 | --- | --- | --- | --- |
-| Thread leader and border router | Built, CI green, not yet on hardware | `firmware/matter/` (arrives with PR #198) | Zephyr's border-router code, adapted to this SDK |
-| Our own Matter library | TLV, BTP, PASE, CASE, Interaction Model, attestation, certificates, all in C on PSA crypto | `firmware/matter/`, `docs/matter-thread.md` (arrive with PR #198) | Fits where the full Matter SDK was 1.4 MB too big |
-| Commissioner | Pairs a Thread device over BLE, checks its certificate, issues its own, keeps it across restarts | PR #198 | Matter test credentials only for now |
-| OTA provider | Sends updates to the devices it commissioned, over BDX | PR #198 | Images kept in external flash |
-| Phone as Matter controller | In progress: the board as a Matter node the phone commissions and updates | PR #198 + an app PR | Apple Matter framework on iPhone |
-| Memory | 94 KB flash and 110 KB RAM free on the nRF7002 DK | `tools/memory_budgets.json` | Wi-Fi chip firmware moved to external flash |
-| Raspberry Pi updates | The board writes a signed Pi image to the Pi's SD card over SPI; the Pi never has Wi-Fi | PR #196, `docs/raspberry-pi-ota.md` | Board test waits on the microSD breakout |
+| Raspberry Pi updates through the board | In review, not on main: the board's side in drafts #321 (firmware 1.20.0) and #323 (Demetrius's tryboot design, 1.20.2), on top of his Pi link over SPI (#58) | `docs/raspberry-pi-ota.md` | Board test waits on the microSD breakout |
+| Raspberry Pi delta updates from the console | The Firmware page uploads a Pi image package and deploys it; each board downloads only the changed blocks to its card | console 2.30.0; board side draft #321 | Waits on #321 (hardware-untested) |
 
 ## Closed-loop HIL bench
 
@@ -161,14 +153,14 @@ firmware against fixed, measured tests. Built and host-tested; not yet run on ha
 
 ## Engineering workflow
 
-The way the platform is built is as reusable as the features: every change is small, tested, reviewed and released by a tag.
+The way the platform is built is as reusable as the features: every change is small, tested, reviewed and then released.
 
 1. **One PR per task.** Its own branch, labels, milestone and project entry, and "Closes #N" for the task's issue on the pinned work list (#128).
-2. **CI on every push** (`.github/workflows/ci.yml`): cloud and web tests, host tests for firmware logic, firmware builds for each board, the iPhone, Android, Mac and desktop apps, CodeQL, and a check that no private key is in git.
+2. **Local CI before every merge** (`scripts/ci/local-ci.sh`, [docs/ci.md](ci.md#local-ci-github-actions-is-off)): the jobs of `.github/workflows/` run on a teammate's computer (GitHub Actions is off since 2026-11-24): cloud and web tests, host tests for firmware logic, firmware builds of the nRF7002 DK's configurations (default and no Bluetooth, and the Pi one on a branch that has it), the iPhone, Android, Mac and desktop apps, lint and secrets, and a check that no private key is in git. `--post` sets the `local-ci` commit status a pull request needs.
 3. **Memory floors.** Each firmware build reports flash and RAM free per board; a build below its floor fails (`tools/memory_budgets.json`).
 4. **Review before merge.** A reviewer posts one comment review ending "OK to merge"; nothing merges without it.
 5. **Rebase-merge, delete the branch.** No merge commits, never force-push; a conflicting PR is copied onto a fresh branch instead.
-6. **Release by tag.** `console-v<version>` deploys the console; `ios-v` and `android-v` release the apps. Firmware builds are signed on a trusted machine and uploaded to the console; people deploy them to boards.
+6. **Release from `prod`.** `main` holds reviewed work and `prod` what is live; a prod deploy moves `prod` forward to `main`, and `cloud/deploy.sh` deploys only a commit on `prod` ([docs/release-flow.md](release-flow.md)). Only the owner starts a prod deploy, after approving its deploy package; testing happens on `main`, never by deploying. `console-v<version>` tags the deployed commit; `ios-v` and `android-v` release the apps. Firmware builds are signed on a trusted machine and uploaded to the console; people deploy them to boards.
 7. **Hardware before merge.** Firmware merges only after it has run on a board.
 
 Versions go up by the last number for almost everything, the middle number for something big, never the first (`docs/versions.md`). An uploaded firmware number is never reused.
@@ -179,6 +171,20 @@ Each feature as it lands, newest first. Earlier features are in the sections abo
 
 | Date | Feature | Version | PR |
 | --- | --- | --- | --- |
+| 2026-11-29 | Pi OS updates with A/B slots and tryboot (Demetrius's design): the board downloads and checks the Pi's update file, offers it over the Pi's link, and ends the job with the Pi's result (not yet on hardware) | firmware 1.20.0 | #58 |
+| 2026-11-29 | Plays from the Pi: each `np` to the cloud, for the console's Plays and the customer site's Mixes, in the Pi build (not yet on hardware) | firmware 1.20.0 | #58 |
+| 2026-11-29 | Pi delta updates: only the changed blocks of the Pi's image travel, onto the board's SD card and from it to the Pi over SPI (not yet on hardware) | firmware 1.20.0 | #58 |
+| 2026-11-28 | Release flow: `main` holds reviewed work, the new `prod` branch holds what is live; only the owner starts a prod deploy, after approving its deploy package; `cloud/deploy.sh` deploys only a commit on `prod` that is on `main` too, and firmware builds from elsewhere upload with a note in the release's notes | — | #372 |
+| 2026-11-28 | Revoked releases stay off boards: the rollout tick cancels, within a minute, any open golden promotion of a revoked release; revoking again answers 200 when it still cancelled something | console 2.31.5 | #355 |
+| 2026-11-27 | The nRF5340 DK put on ice: its board files, Bluetooth-only mode, tools, tests, board type and words leave `main`; the open draft PR "Bring back the nRF5340 DK" and the tag `archive/nrf5340dk` keep them | console 2.31.2, apps 0.9.6, desktop 0.1.20 | #314 |
+| 2026-11-26 | Local CI: `scripts/ci/local-ci.sh` runs the workflows' checks on a teammate's computer, picked by the changed files, and sets the `local-ci` commit status (GitHub Actions off) | — | #312 |
+| 2026-11-26 | Customer site redesign: boards before mixes, health in plain words, label first, floating tab bar for the iPhone 17 Pro | console 2.31.1 | #309 |
+| 2026-11-26 | Our own Vitals: crash-free boards, connected time and the newest release, by day, board and version, from the events boards already send | console 2.31.0, apps 0.9.5, desktop 0.1.19 | #304 |
+| 2026-11-25 | Our own Issues: crashes, faults and stuck restarts grouped by signature, with boards, versions and regressions | console 2.30.3 | #298 |
+| 2026-11-25 | Canary time limit: a canary that has not confirmed in time halts the rest, unless visibly still at work; a deployment of several boards gets a canary | console 2.30.1, apps 0.9.3, desktop 0.1.17 | #293 |
+| 2026-11-24 | Raspberry Pi images on the Firmware page: upload checked as a board checks it, deploy as `pi_delta` jobs, download estimates, each board's progress, Pi marks (boards need draft #321) | console 2.30.0, apps 0.9.2, desktop 0.1.16 | #288 |
+| 2026-11-29 | Upload Raspberry Pi image packages from the phone apps to the configured firmware bucket | console 2.31.11, iPhone and Android apps 0.9.14 | #421 |
+| 2026-11-24 | Plays: what each board played from its Pi, in order with BPM, key and time played, on its page and the customer's Mixes | console 2.29.0 | #283 |
 | 2026-11-16 | Golden image promotion over the air: signed record, counter floor, the bootloader seals it (board runs it; the promotion itself not yet tried on hardware) | firmware 1.19.3 | v1.19.3 |
 | 2026-11-15 | Closed-loop HIL bench (Adam's): UART to Bluetooth telemetry app, Saleae and PPK2 acceptance, MCP bench tools, host tests in CI (not yet on hardware) | — | #261 |
 | 2026-11-12 | Console navigation in groups, a floating tab bar shaped for the iPhone 17 Pro's corners, Fleet folded into Devices and Deployments, Memfault named Crashes | console 2.28.0 | #258 |
@@ -189,7 +195,7 @@ Each feature as it lands, newest first. Earlier features are in the sections abo
 | 2026-11-11 | Update over Bluetooth: Look for boards stays in reach after choosing a release | console 2.27.5 | #227 |
 | 2026-11-11 | A Bluetooth passkey set at the serial console (`BT_PASSKEY`, `BT_OFFLINE\|NEW`) goes on record, never the passkey | console 2.27.5 | #227 |
 | 2026-11-11 | Apps: the serial passkey commands in the activity log, and on record from the Android app's USB serial console | apps 0.9.1 | #227 |
-| 2026-11-11 | Matter over Thread on the nRF7002 DK: own Matter library, commissioner, border router, OTA provider (not yet on hardware) | firmware 1.21.0 | #198, open |
+| 2026-11-11 | Matter over Thread on the nRF7002 DK: own Matter library, commissioner, border router, OTA provider (not yet on hardware); never merged, dropped on 2026-11-20 and archived on 2026-11-24 as the tag `archive/matter-thread` | — | #198, closed |
 | 2026-11-11 | Apps with the Offline page | apps 0.9.0 | tags `ios-v0.9.0`, `android-v0.9.0` |
 | 2026-11-11 | Offline page: board status and updates over Bluetooth with no network | console 2.27.0, firmware 1.19.1 | #205 |
 | 2026-11-11 | Shared components: one set of cards, tables, buttons, badges, dialogs | console 2.25.17 | #203 |

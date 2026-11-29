@@ -42,7 +42,7 @@ A silent install, for a lab's computers: `Cranium-Setup-<version>.exe /S`. It ma
   the app asks which one.
 - **Bluetooth.** It needs Windows 10 version 1709 or later and a Bluetooth 4.0 (LE) adapter; most laptops have one.
   When the app pairs with a board, Windows asks the app, and the app shows a box for the passkey. Type the six digits
-  the console shows at the top of its Bluetooth page. Windows keeps the pairing, under Settings > Bluetooth & devices.
+  the console shows at the top of its Bluetooth page, or, for a board that has its own passkey (made with `BT_OFFLINE|NEW`), that one; the page says when to type it. Windows keeps the pairing, under Settings > Bluetooth & devices.
 - **Signing in.** The refresh token is sealed with Windows' DPAPI, for this Windows user only, and kept an hour, as
   [docs/desktop-app.md](desktop-app.md#signing-in) says. Windows Hello is not used: Electron cannot reach it.
 
@@ -66,8 +66,9 @@ with `Cranium.exe` itself. The settings are
 - the installer's desktop shortcut question and its removal, in
   [`resources/installer.nsh`](../apps/desktop/resources/installer.nsh).
 
-**In CI**, the [Desktop app for Windows](../.github/workflows/desktop-windows.yml) workflow runs on every push that
-touches the app, on `windows-latest`:
+**In CI**, the [Desktop app for Windows](../.github/workflows/desktop-windows.yml) workflow ran on every push that
+touched the app, on `windows-latest`, until GitHub Actions was turned off; it is disabled, and its checks now run only
+through `scripts/ci/local-ci.sh --job desktop-windows` on a Windows computer (below). The checks:
 
 - it runs the tests and starts the app once from the checkout;
 - it builds both files with the example configuration;
@@ -76,16 +77,17 @@ touches the app, on `windows-latest`:
 - it keeps both files and their `SHA256SUMS` as the run's artifact `cranium-desktop-windows-<version>-example`, for
   14 days.
 
-Those builds sign nobody in. A release is a tag `desktop-windows-v<version>`
-([docs/desktop-app.md](desktop-app.md#releases)).
+Those builds sign nobody in. A release was a tag `desktop-windows-v<version>`, which builds nothing while the release
+workflow is disabled with the rest of GitHub Actions ([docs/desktop-app.md](desktop-app.md#releases)).
 
 arm64 is not built: one installer for both would be twice the size, over the 100 MB GitHub takes in git, and a second
 installer needs a second build. Windows 11 on Arm runs the x64 one.
 
 ## What has been tried, and what has not
 
-CI builds, installs and uninstalls the installer on Windows Server, and the app draws its first page there. Not
-tried yet:
+CI built, installed and uninstalled the installer on Windows Server, and the app drew its first page there. With GitHub
+Actions off, `scripts/ci/local-ci.sh --job desktop-windows --install-packages` does the same from Git Bash on a Windows
+computer (docs/ci.md, "Local CI"); it has not been tried there yet. Not tried yet:
 
 - the installer by hand, with its desktop shortcut question;
 - SmartScreen's warning on a PC;

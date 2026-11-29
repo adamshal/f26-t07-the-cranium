@@ -10,18 +10,20 @@ is said where it comes up. [`test-results.md`](test-results.md) says what has ru
 | Type | Board | Network | How it updates |
 | --- | --- | --- | --- |
 | `nrf7002dk` | nRF7002 DK (nRF5340 with the nRF7002 Wi-Fi companion) | Wi-Fi to AWS IoT, Bluetooth LE | Over the internet (AWS IoT Jobs), or over Bluetooth from a phone |
-| `nrf5340dk` | nRF5340 DK | Bluetooth LE only: no Wi-Fi chip | Over Bluetooth from a phone, or over USB. It never reaches AWS by itself |
+
+The nRF5340 DK (`nrf5340dk`, Bluetooth only) is on ice: see [versions.md](versions.md#on-ice). The mechanism below stays
+for any board type added later.
 
 - **The image says what it is for.** Every signed image carries a protected TLV (inside the signed area, so it cannot be
   changed without the key), tag `0xA1`, whose value is the board type in ASCII, for example `nrf7002dk`. An image
   without it is a `nrf7002dk` image: every release up to 1.12.0.
-- **The board says what it is.** From 1.13.0 the diagnostics report carries `"board": "nrf7002dk"`. A board that never
-  connects (a `nrf5340dk`) gets its type from its thing's attribute `board`, set when it is provisioned
-  (`tools/provision_device.py --board nrf5340dk`). Without either, a board is `nrf7002dk`.
+- **The board says what it is.** From 1.13.0 the diagnostics report carries `"board": "nrf7002dk"`. Otherwise its type
+  comes from its thing's attribute `board`, where one is set. Without either, a board is `nrf7002dk`. The board's own
+  report wins over its thing's attribute, also when it names a type the console does not know (2.31.3). Such a type,
+  for example `nrf5340dk` (on ice), in a report, a thing's attribute or a release, shows as "nrf5340dk (unknown type)"
+  and is offered no release (2.31.2).
 - **The console refuses a mismatch.** A release is for one type. A deployment, a Bluetooth send or a group rollout never
   offers a release to a board of another type, and the API refuses it (`400 incompatible_board`).
-- A `nrf5340dk` is never a target of an AWS IoT job. The console lists it as "Bluetooth only", with its last version
-  as a phone last saw it.
 
 ## Board names
 
@@ -57,10 +59,11 @@ image on a board checks it. The board's own check is the last word.
 
 | Protected TLV | Value (ASCII) | Meaning | A legacy image without it |
 | --- | --- | --- | --- |
-| `0xA1` | `nrf7002dk`, `nrf5340dk` (1–16 lowercase letters and digits) | The board type it is built for | `nrf7002dk` |
+| `0xA1` | `nrf7002dk` (1–16 lowercase letters and digits) | The board type it is built for | `nrf7002dk` |
 | `0xA2` | `1`, `2`, … (a positive integer) | The flash layout it is built for: partitions, slot sizes, the golden area. It goes up whenever the partitions change, so an image never lands on a board whose flash is divided differently | `1` |
 
-- **The build** sets both: `CONFIG_APP_BOARD_TYPE` and `CONFIG_APP_IMAGE_LAYOUT` (per board, in the board's conf). The
+- **The build** sets both: `CONFIG_APP_BOARD_TYPE` and `CONFIG_APP_IMAGE_LAYOUT`, per-board defaults in
+  `firmware/app/Kconfig` with no prompt, so no `.conf` can set them. The
   build stops if the image does not carry the values the board's configuration says.
 - **The board** reports both in its diagnostics (`"board"`, `"layout"`) and, before it installs anything, reads the
   new image's protected TLVs: over the internet after the download is verified, and over Bluetooth after an upload,
@@ -82,7 +85,11 @@ image on a board checks it. The board's own check is the last word.
 - **A deployment targets** some boards, a group, a type, or the whole fleet. It only ever takes the boards of the
   release's type, and leaves out those already on that version.
 - **Staged rollout.** A deployment of more than one board starts with a canary: the first board (or the number asked
-  for), online and with a clean update history first. The rest follow only once the canary has confirmed the update,
+  for), online and with a clean update history first. That holds for every way of starting one, `POST /api/deployments`
+  with two or more boards included (from console 2.30.1: one canary, then the rest in one stage, no soak time, no health
+  gate; boards that already run that release or a newer one are left out, as a rollout leaves them out, and
+  `422 nothing_to_deploy` answers when none is left; the answer is the canary's deployment with its rollout). A
+  deployment to one board is one job, which a board already on that release or a newer one turns down (`not_newer`). The rest follow only once the canary has confirmed the update,
   in 1 to 10 **stages** (from console 2.8.0). Each stage is one AWS IoT job on all its boards at once, offered as fast as
   AWS IoT allows (1000 boards a minute), so its boards update side by side rather than one after another.
   - **Gating.** The next stage starts only once the job of the one before has completed with its failures under the
@@ -94,18 +101,33 @@ image on a board checks it. The board's own check is the last word.
     a trace of a Memfault issue or an unexpected reboot (an Assert, a fault, a watchdog, a stuck restart: Memfault's
     reboot reasons from 0x8000). None: the gate passes, on record as `rollout.advance` with `gate passed`, and the
     stage starts once the soak time is over too. One: the rollout stops, code `health_failed`, naming the board, and
-    the issue's number and title with a link to it on the Memfault page, or the reboot's reason. If Memfault cannot
+    the issue's number and title with a link to it on the Crashes page (`#/memfault`), or the reboot's reason. If Memfault cannot
     be read (no token, refused, limited, unreachable), the gate waits, never passes, and after 30 minutes stops the
     rollout with `health_unknown` and says why. Both stops raise the "rollout stopped by itself" alert
     ([alerts.md](alerts.md)). The create form has **Health gate** on, 10 minutes, by default; a request that gives no
     `healthGate` (a script, or a client from before 2.13.0) has none. The gate holds back the next stage: after the
     last stage there is none, and the rollout is done when its job is.
-  - **Stops.** A canary that does not confirm, a stage whose failed, rejected or timed-out boards reach the failure
+  - **Stops.** A canary that does not confirm, or not within its time limit, a stage whose failed, rejected or timed-out boards reach the failure
     limit (default 20%, from the first finished board; AWS IoT's abort configuration stops what has not started), the
     health gate, a release revoked, or a cancellation: the rollout stops and says why. Each change of stage is a conditional write on
     the rollout, so two runs of the schedule never start a stage twice.
+  - **The canary's time limit** (from console 2.30.1). A canary that has not confirmed within `canaryMinutes` of its job
+    (3 to 30, default 6) halts the rest: the rollout stops with code `canary_timeout`, says per board what it was doing
+    (not started, waiting for its button, stopped downloading at some percent, not back from its restart), withdraws what
+    of the canary's job has not started (without force) and raises the "rollout stopped by itself" alert. **6 minutes**
+    because ten updates over the air took 181 to 227 s from the start to the confirmation (median 192.5 s: about 70 s of
+    download and 81 s of swap; [`test-results.md`](test-results.md)) and the schedule looks once a minute: the slowest
+    with two minutes to spare. **A slow canary is not a hung one.** Past the limit, a canary board that is visibly at
+    work gets longer: while its download, which the board reports in its shadow at every 10%, has gone up within the
+    last 3 minutes (a retried download starts again from 0%, and a fall in the percent starts the 3 minutes afresh), and
+    for 9 minutes after it announced its restart (the 81 s swap and first boot, the firmware's 300 s trial, and for an
+    image that does not confirm the swap back and reconnect before it reports rolled_back). A download that stops is
+    halted 3 to 4 minutes after the limit. If the schedule's stop is lost after the canary's job was cancelled, the
+    next run still stops the rollout with `canary_timeout`. A FAILED canary stops the rollout as before. A board at work is never stopped by force; its job's
+    30-minute timeout still applies. Rollouts from before 2.30.1 have no limit, nor has a rollout whose canary is all of
+    it, which holds nothing back.
   - **Choices.** The create form (Roll out to a group; New deployment for boards picked by hand; Update everything)
-    takes the canary size, the number of stages, the batch size of each stage but the last (a
+    takes the canary size, the canary's time limit, the number of stages, the batch size of each stage but the last (a
     percent or a count of the boards after the canary; the last stage takes the rest; empty stages are left out), the
     soak time, the failure limit and the health gate. The server checks every one (`lib/stages.mjs`).
   - **Suggestions.** `GET /api/rollouts/suggest?release=<version>&group=<id>` (viewers and release managers; the fleet
@@ -124,7 +146,7 @@ image on a board checks it. The board's own check is the last word.
   not installed or pending. A board that never reaches AWS IoT has no reports to make one from.
 - **Update everything.** One action: for each board type, its newest active release goes to every board of that type
   that is not on it, each type as its own staged deployment. The review step lists, by type, the release and the
-  boards, and what is left out (offline long, Bluetooth only, already current).
+  boards, and what is left out (offline long, already current).
 - **Roll back** (a group's, before 2.14.0; removed in 2.19.1). The release before the newest of each type in the
   group. It reached only boards behind both releases, so Roll back to last good (below) replaced it. Rollouts it
   started stay in the history as `rollback` (`group.rollback`).
@@ -147,7 +169,7 @@ image on a board checks it. The board's own check is the last word.
   - **The preview** (`GET /api/fleet/last-good`, `GET /api/groups/{id}/last-good`) lists, by target release, each
     board from → to and the canary, and the boards left out with why: no known good version (`no_good`), its last good
     version revoked (`good_revoked`), no rebuild of it yet (`no_rebuild`), its history unreadable (`unreadable`),
-    Bluetooth only, offline for more than a day, never reported, another board type or layout, or busy.
+    offline for more than a day, never reported, another board type or layout, or busy.
   - **The start** (`POST` to the same address, `{ targets: [{ version, things }], ... }`, release managers) is checked
     against the plan as it is then (`409 plan_changed`) and starts one staged rollout per target release (`purpose`
     `last_good`), each with a canary, the stages chosen and the **health gate always on** (10 minutes unless asked for
@@ -245,7 +267,7 @@ position. Only `nrf7002dk` boards can do this.
 - **The console** asks AWS IoT Core Device Location (`iotwireless:GetPositionEstimate`) for a position, at most once per
   board per 10 minutes, and not again while the set of access points has not changed. It keeps the position (latitude,
   longitude, accuracy in metres, when) and the last 20 of them, and not the access points.
-- **The map** (the console's Map page; the phone apps have none yet) shows each board at its position, with its name, state and
+- **The map** (the console's Map page, which the iPhone, Android and desktop apps host as well) shows each board at its position, with its name, state and
   how sure the position is. The tiles are OpenStreetMap's, with its attribution.
 - What leaves the board: the BSSIDs of nearby access points and their signal, to AWS, and from AWS to the location
   solver it uses. That is the price of a position from Wi-Fi.
@@ -266,9 +288,9 @@ Release managers turn each rule on or off and set its threshold on the Alerts pa
 kind per hour; the rest go into the next one. The rules, how each is checked, and what a phone notification would
 need: [`alerts.md`](alerts.md).
 
-## Bluetooth-only boards and the phone
+## The phone's sightings
 
 A phone that connects to a board over Bluetooth tells the console what it saw: the board, its version, and when
-(`POST /api/devices/{thing}/seen`). That is how a `nrf5340dk` shows on the console at all. Planned for the apps, and
+(`POST /api/devices/{thing}/seen`). Planned for the apps, and
 not in them yet: sending that sighting, and "Update all nearby", every board in Bluetooth range that is behind its
 type's newest release, one after another.

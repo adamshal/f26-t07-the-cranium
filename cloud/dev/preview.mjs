@@ -73,11 +73,10 @@
  * demo, and one hears too few. The boards on 1.13.0 answer the console's commands in their log. The
  * e-mail alerts are made as when deployed, and listed on the Account page; none is sent anywhere.
  *
- * The fleet scenario also has two nRF5340 DKs, which have no Wi-Fi and are only ever seen by a phone,
- * groups of boards, and a staged rollout whose canary has confirmed and whose stages are under way.
- * Its images are made by api/test/images.mjs for either board type and signed with a key made for
- * the run, which that scenario's console trusts in place of the fixtures' key: the fixtures' own
- * key is gone, and an image for the nRF5340 DK has to be signed. The schedule that moves staged
+ * The fleet scenario also has groups of boards, and a staged rollout whose canary has confirmed and
+ * whose stages are under way. Its images are made by api/test/images.mjs with a board type and signed
+ * with a key made for the run, which that scenario's console trusts in place of the fixtures' key: the
+ * fixtures' own key is gone, and an image with a board type has to be signed. The schedule that moves staged
  * rollouts on (api/src/tick.mjs) runs every minute, as EventBridge runs it when deployed.
  *
  * The page is the one that is deployed. Nothing in web/ knows about the preview. With
@@ -100,6 +99,7 @@ import { fileURLToPath } from 'node:url';
 
 import { createApp } from '../api/src/app.mjs';
 import { loadConfig } from '../api/src/config.mjs';
+import { createRecorder } from '../api/src/recorder.mjs';
 import { createRolloutTick } from '../api/src/tick.mjs';
 import { createCustomerApp } from '../api/src/customer/app.mjs';
 import { issuerOf } from '../api/src/customer/config.mjs';
@@ -1031,6 +1031,7 @@ function duration(text) {
  */
 function createStage({ fake, clock, boards, callApi, tick, say, customers = null }) {
   const begun = clock.now();
+  const playRecorder = createRecorder({ store: fake.eventStore(), now: () => clock.now(), log: () => {} });
   // Up to when the boards that are on have reported while the scenario's time went by.
   let passed = null;
   // When the release manager of the scenario signed in, in epoch seconds, once they have.
@@ -1077,6 +1078,15 @@ function createStage({ fake, clock, boards, callApi, tick, say, customers = null
       passTo(begun - duration(text));
     },
 
+    /**
+     * A track the board's Raspberry Pi reported playing (firmware 1.20.1): the board's play message, through the
+     * recorder as the session rule hands it over. `np` is the Pi's message without its "t".
+     */
+    async play(board, np, ageS = 1) {
+      const message = { v: 1, type: 'play', ageS, np: { t: 'np', ...np } };
+      await playRecorder({ ...message, thing: board.thing, channel: 'session', received: clock.now() });
+    },
+
     /** Let the time go by up to when the preview started. */
     catchUp() {
       if (passed !== null && passed < begun) passTo(begun);
@@ -1092,15 +1102,12 @@ function createStage({ fake, clock, boards, callApi, tick, say, customers = null
       await request('POST', '/api/serial/commands', { command, device: board.diag?.id, version: board.version }, 'ok');
     },
 
-    /**
-     * What tools/provision_device.py does: a thing in the group, with its certificate, and for a
-     * board without Wi-Fi (--board nrf5340dk) the attribute that says so.
-     */
-    provision(number, version, { type = null } = {}) {
+    /** What tools/provision_device.py does: a thing in the group, with its certificate. */
+    provision(number, version) {
       const thing = `cranium-${previewId(`board ${number}`, 16)}`;
       fake.addThing(thing, {
         certificates: [previewId(`certificate ${number}`, 64)],
-        attributes: type === null ? {} : { board: type },
+        attributes: {},
       });
       const board = createBoard(fake, thing, version, say);
       boards.push(board);
@@ -1139,11 +1146,6 @@ function createStage({ fake, clock, boards, callApi, tick, say, customers = null
         { filename: 'zephyr.signed.bin', notes, data: data.toString('base64') },
         'ok'
       );
-    },
-
-    /** What a phone app posts once it has connected to a board over Bluetooth. */
-    async seen(board, version, name) {
-      await request('POST', `/api/devices/${board.thing}/seen`, { version, name }, 'ok');
     },
 
     async group(name, members) {
@@ -1336,9 +1338,8 @@ function wobble(at, periodMs, phase = 0) {
  * Three boards over two days, for the Events and Diagnostics pages: every kind of event, a
  * board with diagnostics and a name of its own (its device ID, from firmware 1.11.4), one on
  * firmware too old for either that went offline, and an update through the console. And for the
- * Fleet page: two nRF5340 DKs that only a phone sees, a release for each board type, two groups,
- * and a staged rollout to one of them whose canary has confirmed and whose wave waits for a board
- * that is offline.
+ * Fleet page: a release with a board type, two groups, and a staged rollout to one of them whose
+ * canary has confirmed and whose wave waits for a board that is offline.
  */
 async function fleet(stage) {
   stage.ago('2d');
@@ -1369,9 +1370,6 @@ async function fleet(stage) {
   third.wander = (board, at) => {
     board.rssi = Math.round(-49 + 3 * wobble(at, 7 * 3_600_000, 3));
   };
-  // Two nRF5340 DKs: no Wi-Fi, so they never connect; provisioned with --board nrf5340dk.
-  const fourth = stage.provision(4, '1.12.0+3', { type: 'nrf5340dk' });
-  const fifth = stage.provision(5, '1.12.0+3', { type: 'nrf5340dk' });
   for (const board of [first, second, third]) board.connect(40);
   // Firmware 1.12.0 sends what it printed while it was coming up, once it is connected.
   first.log('app', 'Network is up', { waitedMs: 12_000, boot: 40, seq: 1 });
@@ -1427,27 +1425,31 @@ async function fleet(stage) {
   stage.ago('2h37m');
   third.comeBack({ kept: true });
 
-  // A release for each board type, and what a phone saw of the two boards without Wi-Fi.
+  // A release with its board type.
   stage.ago('2h20m');
   await stage.uploadBuilt('1.13.0+0', 'nrf7002dk', 'Reconnects to AWS IoT within seconds of the Wi-Fi coming back.');
-  stage.ago('2h15m');
-  await stage.uploadBuilt(
-    '1.13.0+1',
-    'nrf5340dk',
-    'The first build for the nRF5340 DK: Bluetooth only, updated from the phone app.'
-  );
-  stage.ago('2h10m');
-  await stage.seen(fourth, '1.13.0+1', 'Cranium-4D21');
-  stage.ago('1h50m');
-  await stage.seen(fifth, '1.12.0+3', 'Cranium-9B07');
   stage.ago('1h40m');
-  await stage.group('Lab bench', [first, fourth]);
-  const demo = await stage.group('Demo', [second, third, fifth]);
+  await stage.group('Lab bench', [first]);
+  const demo = await stage.group('Demo', [second, third]);
+  // A set on the first board's Raspberry Pi (firmware 1.20.1), for its Plays card: one track a few minutes,
+  // the key only on the tracks the Pi had one for.
+  for (const [ago, np] of [
+    ['1h36m', { ti: 'Strobe', ar: 'deadmau5', ge: 'Progressive House', bpm10: 1280, dur: 637, ky: '8A' }],
+    ['1h30m', { ti: 'Opus', ar: 'Eric Prydz', ge: 'Progressive House', bpm10: 1260, dur: 543 }],
+    ['1h25m', { ti: 'Pjanoo', ar: 'Eric Prydz', ge: 'House', bpm10: 1255, dur: 418, ky: '11A' }],
+    ['1h19m', { ti: 'Ghosts n Stuff', ar: 'deadmau5', ge: 'Electro House', bpm10: 1280, dur: 301 }],
+    ['1h15m', { ti: 'Language', ar: 'Porter Robinson', ge: 'Progressive House', bpm10: 1280, dur: 362 }],
+    // A file with no tags: no title, artist or BPM.
+    ['1h9m', { ti: '', ar: '', ge: '', bpm10: 0, dur: 280 }],
+  ]) {
+    stage.ago(ago);
+    await stage.play(first, np);
+  }
   stage.ago('1h');
   second.disconnect('CONNECTION_LOST');
 
   // A staged rollout to the Demo group: its canary takes it and confirms it, and the schedule
-  // then starts the wave, which waits for the board that is offline. The nRF5340 DK is left out.
+  // then starts the wave, which waits for the board that is offline.
   stage.ago('50m');
   await stage.rollout('1.13.0+0', { kind: 'group', group: demo.id }, 'Demo boards first.');
   stage.ago('49m');
@@ -1464,6 +1466,16 @@ async function fleet(stage) {
 
   await campusMap(stage, third);
   await androidReleases(stage);
+  // After a pause, the track on its decks now: a set of its own. Before the customers' scenario goes on.
+  stage.ago('1m55s');
+  await stage.play(first, {
+    ti: 'Cola',
+    ar: 'CamelPhat, Elderbrook',
+    ge: 'Tech House',
+    bpm10: 1240,
+    dur: 420,
+    ky: '6A',
+  });
   return [first, second, third];
 }
 
@@ -1706,7 +1718,7 @@ export const SCENARIOS = Object.freeze({
   },
   fleet: {
     summary:
-      'Five boards over two days, two of them nRF5340 DKs: every kind of event, diagnostics, groups and a ' +
+      'Three boards over two days: every kind of event, diagnostics, groups and a ' +
       'staged rollout. For the Events, Diagnostics and Fleet pages.',
     build: fleet,
     // Its images are built and signed with a key of the run (api/test/images.mjs), which this console trusts.
@@ -1730,14 +1742,16 @@ export const SCENARIOS = Object.freeze({
       stage.ago('1d2h');
       await stage.upload('valid-1.2.3+4.signed.bin', 'The build the boards were flashed with over USB.');
 
-      // Someone picks the wrong file, then the right one, and rolls it out. One
-      // board installs it; on the other, Button 2 is pressed.
+      // Someone picks the wrong file, then the right one, and deploys it to each board on its own (two
+      // boards in one deployment would go to a canary first, as a staged rollout: the fleet scenario has
+      // one). One board installs it; on the other, Button 2 is pressed.
       stage.ago('5h');
       await stage.refusedUpload('signed-with-other-key.signed.bin', 'wrong_key');
       stage.ago('4h58m');
       await stage.upload('valid-1.2.3+5.signed.bin', 'Reconnects faster after the Wi-Fi drops out.');
       stage.ago('4h50m');
-      await stage.deploy('1.2.3+5', [first, second], 'First update over the air.');
+      await stage.deploy('1.2.3+5', [first], 'First update over the air.');
+      await stage.deploy('1.2.3+5', [second], 'First update over the air.');
       stage.ago('4h49m');
       first.lookForJob();
       second.lookForJob();
@@ -1754,7 +1768,8 @@ export const SCENARIOS = Object.freeze({
       stage.ago('40m');
       await stage.upload('valid-padded-signature.signed.bin', 'New pad layout.');
       stage.ago('36m');
-      await stage.deploy('2.0.0+0', [first, second], 'Roll out 2.0.0 to both boards.');
+      await stage.deploy('2.0.0+0', [first], 'Roll out 2.0.0 to both boards.');
+      await stage.deploy('2.0.0+0', [second], 'Roll out 2.0.0 to both boards.');
       stage.ago('35m30s');
       first.lookForJob();
       second.lookForJob();

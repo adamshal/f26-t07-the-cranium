@@ -12,15 +12,12 @@ CRANIUM_LAYOUT_TLV := 0xa2
 
 # Each board's flash layout number. It goes up whenever its partitions change, and
 # firmware/app/flash_layouts.json holds what its partitions are for each number: the build stops if
-# they are not those (sysbuild.cmake). Numbers are per board type: the nRF5340 DK's first layout,
-# boards/nrf5340dk_nrf5340_cpuapp_ns.overlay, is its 1.
+# they are not those (sysbuild.cmake). Numbers are per board type.
 CRANIUM_NRF7002DK_LAYOUT := 1
-CRANIUM_NRF5340DK_LAYOUT := 1
 
 config APP_BOARD_TYPE
 	string
 	default "nrf7002dk" if BOARD_NRF7002DK_NRF5340_CPUAPP_NS || BOARD_NRF7002DK_NRF5340_CPUAPP
-	default "nrf5340dk" if BOARD_NRF5340DK_NRF5340_CPUAPP_NS || BOARD_NRF5340DK_NRF5340_CPUAPP
 	help
 	  From 1.13.0. The kind of board this image is for, as the console knows it (docs/fleet.md):
 	  in the image's protected TLV, through MCUBOOT_EXTRA_IMGTOOL_ARGS below, and in the
@@ -30,7 +27,6 @@ config APP_BOARD_TYPE
 config APP_IMAGE_LAYOUT
 	int
 	default $(CRANIUM_NRF7002DK_LAYOUT) if BOARD_NRF7002DK_NRF5340_CPUAPP_NS || BOARD_NRF7002DK_NRF5340_CPUAPP
-	default $(CRANIUM_NRF5340DK_LAYOUT) if BOARD_NRF5340DK_NRF5340_CPUAPP_NS || BOARD_NRF5340DK_NRF5340_CPUAPP
 	default 0
 	help
 	  From 1.13.0. The number of this board's flash layout: its partitions, its slot sizes and the
@@ -44,7 +40,6 @@ if BOOTLOADER_MCUBOOT
 # Before Zephyr's own definition, which defaults to "", so these defaults come first.
 config MCUBOOT_EXTRA_IMGTOOL_ARGS
 	default "--custom-tlv $(CRANIUM_BOARD_TLV) nrf7002dk --custom-tlv $(CRANIUM_LAYOUT_TLV) $(CRANIUM_NRF7002DK_LAYOUT)" if BOARD_NRF7002DK_NRF5340_CPUAPP_NS || BOARD_NRF7002DK_NRF5340_CPUAPP
-	default "--custom-tlv $(CRANIUM_BOARD_TLV) nrf5340dk --custom-tlv $(CRANIUM_LAYOUT_TLV) $(CRANIUM_NRF5340DK_LAYOUT)" if BOARD_NRF5340DK_NRF5340_CPUAPP_NS || BOARD_NRF5340DK_NRF5340_CPUAPP
 
 endif # BOOTLOADER_MCUBOOT
 
@@ -217,7 +212,7 @@ config APP_LOCATION
 
 config APP_SESSIONS
 	bool "Send listening sessions and now playing to AWS IoT, and the SESSION_TEST command"
-	depends on APP_CONSOLE && !APP_BT_ONLY
+	depends on APP_CONSOLE
 	default y
 	help
 	  From 1.18.0. What Mixxx plays, as sessions with their tracks and what is on the decks now, to
@@ -226,6 +221,121 @@ config APP_SESSIONS
 	  Raspberry Pi link is in this firmware, the console's SESSION_TEST|<time> sends a made-up
 	  session, to try the path over the air. The device policy in AWS IoT has to allow publishing
 	  there. See "Sessions" in firmware/README.md and docs/customer-data.md.
+
+# A compatible has a comma, which would split the argument of a Kconfig function.
+CRANIUM_DT_COMPAT_SPIS := nordic,nrf-spis
+
+config APP_PI_LINK
+	bool "Messages from the Raspberry Pi over SPI"
+	depends on APP_CONSOLE
+	default y if $(dt_nodelabel_enabled_with_compat,spi3,$(CRANIUM_DT_COMPAT_SPIS))
+	select SPI
+	select SPI_SLAVE
+	select SPI_ASYNC
+	select GPIO
+	help
+	  The board is the SPI peripheral of the Raspberry Pi on the Arduino SPI pins, with a READY
+	  pin to the Pi (the board's overlay, and docs/pi-link.md). Each message from the Pi is printed
+	  on the serial console as "[PI] <message>", and STATUS|pi says how the link is doing. On by
+	  default where the overlay makes spi3 an SPI peripheral: the nRF7002 DK.
+
+config APP_PI_DELTA
+	bool "Raspberry Pi delta updates: an SD card mirror of the Pi's image, served over the Pi's link"
+	depends on APP_PI_LINK
+	help
+	  From 1.20.0 (docs/pi-delta-update.md). A "pi_delta" job brings the mirror of the Pi's image
+	  on the SD card to a new image, downloading only the blocks that changed, each checked against
+	  a signed manifest before it is written. The Pi asks the board which blocks changed and reads
+	  them over the Pi's message link (APP_PI_LINK, docs/pi-link.md): the same SPI peripheral, pins
+	  and frames, with request types of their own (0x10 to 0x13). Built with
+	  scripts/firmware/build.sh --pi, which turns Bluetooth off for the RAM. The same build also
+	  takes "pi_os" jobs (docs/pi-os-update.md): one update file for the Pi's own A/B slots with
+	  tryboot, offered to the Pi with requests 0x20 to 0x22, and its status as a message. The
+	  card's drivers (disk access, the SD host, the SD/MMC disk) are in pi_delta.conf: selected
+	  from here they would make a dependency loop through the flash drivers.
+
+if APP_PI_DELTA
+
+config APP_PI_DELTA_MAX_BLOCKS
+	int "Most blocks of a Pi image: the layout of a new SD card"
+	default 262144
+	range 1024 16777216
+	help
+	  The card keeps two block tables of this many hashes (32 bytes each) and a list of this many
+	  block numbers. 262144 blocks are 16 GiB of 64 KiB blocks, for about 20 MiB of the card.
+	  A card that has a layout keeps its own.
+
+config APP_PI_DELTA_RUN_BLOCKS
+	int "Most neighbouring blocks fetched with one range request"
+	default 16
+	range 1 256
+
+config APP_PI_DELTA_DOWNLOAD_ATTEMPTS
+	int "Attempts in a row that bring nothing new, before the job fails"
+	default 10
+	range 1 100
+	help
+	  An attempt that got a block onto the card starts the count again: an update of hours may
+	  lose its connection, or outlive its presigned URL, more than once and still finish.
+
+config APP_PI_DELTA_HTTP_BUF
+	int "Bytes for the head of a range's answer, and the pieces of its body"
+	default 1024
+	range 512 8192
+
+config APP_PI_DELTA_HTTP_TIMEOUT_S
+	int "Longest wait for the server, in seconds"
+	default 30
+
+config APP_PI_DELTA_STACK_SIZE
+	int "Stack of the update's thread, which runs TLS"
+	default 5120
+
+config APP_PI_DELTA_PRIORITY
+	int "Priority of the update's thread"
+	default 10
+
+config APP_PI_DELTA_LINK_STACK_SIZE
+	int "Stack of the Pi link's work queue, which reads the SD card"
+	default 2048
+	help
+	  With Pi delta updates the Pi's link runs on a work queue of its own instead of the system
+	  work queue, so that a READ waiting for the SD card holds up nothing else. It also prints the
+	  Pi's messages on the console, as the system work queue did. That queue has 4096 bytes on the
+	  nRF7002 DK (boards/nrf7002dk_nrf5340_cpuapp_ns.conf). From the 1.20.0 Pi build's code (each
+	  function's frame along its deepest calls, the SD card's driver and cJSON's allocator
+	  included), the link takes at most about 1.4 KB of 2048: a sector read off the card, its
+	  deepest path, about 1,280 bytes and the exception frame; the Pi's status about 1,140, as
+	  cJSON is given only a status two levels deep (pi_os.c, small_enough()). Not measured on a
+	  board yet (docs/pi-delta-update.md, hardware test plan, step 9).
+
+config APP_PI_DELTA_LINK_PRIORITY
+	int "Priority of the Pi link's work queue: above the update, to answer the Pi at once"
+	default 5
+
+endif # APP_PI_DELTA
+
+config APP_PI_PLAYS
+	bool "Send each track the Pi reports playing to the cloud, as a play"
+	depends on APP_PI_LINK && APP_SESSIONS
+	help
+	  From 1.20.0. Each np (now playing) message from the Pi's collector goes to
+	  cranium/<thing name>/session at QoS 0 as {"v":1,"type":"play","ageS":<s>,"np":<the np>},
+	  the np as the Pi sent it, for the console's Plays and the customer site's Mixes. The board
+	  has no clock: ageS is how long ago the np came in, and the cloud dates the play from when
+	  AWS IoT took it. Sent from the main loop while the cloud is connected, at most one every
+	  APP_PI_PLAYS_INTERVAL_SECONDS; of several np in that time only the newest goes, and
+	  STATUS|pi counts the others as skipped. The play keeps the np whole up to 255 bytes in a
+	  buffer of its own: about 270 bytes of RAM and 550 of flash in all. Off by default, so the
+	  message link's own build keeps its [PI] lines on the serial console (docs/pi-link.md); the
+	  build for a board wired to a Pi turns it on (pi_delta.conf). See "Plays" in
+	  firmware/README.md.
+
+config APP_PI_PLAYS_INTERVAL_SECONDS
+	int "Least seconds between two plays sent to the cloud"
+	depends on APP_PI_PLAYS
+	range 1 600
+	default 5
 
 config APP_BT_OTA
 	bool "Firmware update over Bluetooth LE"
@@ -322,8 +432,40 @@ config APP_CRASH_DEMO_AFTER_SECONDS
 	default 60
 	range 10 3600
 
-# The board types of docs/fleet.md, and the board with Bluetooth only.
-rsource "Kconfig.bt_only"
+# A passkey of the board's own, and offline Bluetooth mode.
+config APP_BT_STATIC_PASSKEY
+	bool "A passkey of its own for pairing, stored at provisioning"
+	depends on APP_BT_OTA
+	select BT_APP_PASSKEY
+	help
+	  For a phone that has no device shadow to get a fresh passkey from: the board keeps one 6-digit
+	  passkey in TF-M's protected storage, drawn on the board by BT_OFFLINE|NEW (offline mode) or
+	  given to it with BT_PASSKEY. It is never shown on the console after that. Without one, or once
+	  it is locked, the Bluetooth host draws a new passkey for each attempt and the console shows it.
+	  src/bt/bt_passkey.h says what this costs.
+
+config APP_BT_PASSKEY_FAILURE_BUDGET
+	int "Failed pairings that the stored passkey survives"
+	depends on APP_BT_STATIC_PASSKEY
+	default 3
+	range 1 20
+	help
+	  A guess at a passkey that does not change, which fails, gives away the bit it failed on and
+	  every bit it got right before that: two on average. After this many failures with it, counted
+	  from when it was stored and across windows and restarts, the board stops using it until a new
+	  one is stored. An attacker who guesses from the start pairs before that with a chance of 0.02%
+	  at 3, 0.13% at 4 and 2% at 6, against 0.0003% for three tries at a new passkey each time. Three
+	  failures in one window close the window, whatever this is.
+
+config APP_BT_OFFLINE
+	bool "Offline Bluetooth mode: status and accept-update from a phone, with no cloud"
+	depends on APP_BT_OTA
+	select APP_BT_STATIC_PASSKEY
+	help
+	  From 1.19.0. A GATT service of its own with the board's status (firmware version, uptime,
+	  Wi-Fi, cloud, update state, last restart) and one write that accepts the update that a phone
+	  has sent and that waits. Both need a link that paired with the board's own passkey, drawn on
+	  the board by BT_OFFLINE|NEW. See src/bt/bt_offline.h and "Offline mode" in docs/mobile-apps.md.
 
 config APP_VERSION_FROM_BUILD
 	bool
@@ -423,13 +565,16 @@ config APP_TEST_GOLDEN_FLIP_OFFSET
 
 config APP_GOLDEN_PROMOTE
 	bool "Golden image promotion from a job"
-	default y if (BOARD_NRF7002DK_NRF5340_CPUAPP_NS || BOARD_NRF7002DK_NRF5340_CPUAPP) && !APP_BT_ONLY
+	default y if BOARD_NRF7002DK_NRF5340_CPUAPP_NS || BOARD_NRF7002DK_NRF5340_CPUAPP
 	help
 	  From 1.19.3. A golden_promote job carries a promotion record signed with the offline
-	  golden key: the application writes it into external flash past golden_partition, restarts
-	  when idle, and reports what the bootloader made of it, and which image is golden, in the
-	  shadow. The bootloader checks it: firmware/README.md, "Golden image". On the nRF7002 DK,
-	  whose bootloader has the golden image.
+	  golden key. The application checks it and answers the job IN_PROGRESS; from 1.19.5 it
+	  looks at the job once more after 20 s with no update and no Bluetooth session, and only
+	  if the job is still in progress writes the record into external flash past
+	  golden_partition and restarts; a promotion whose cancellation is applied by then is never
+	  sealed (#345). After the restart it reports what the bootloader made of it, and which
+	  image is golden, in the shadow. The bootloader checks it: firmware/README.md, "Golden
+	  image". On the nRF7002 DK, whose bootloader has the golden image.
 
 module = APP
 module-str = Cranium application

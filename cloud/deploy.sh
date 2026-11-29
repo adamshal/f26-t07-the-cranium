@@ -47,12 +47,36 @@ CLOUD_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_DIR="$(dirname "$CLOUD_DIR")"
 DEPLOY_DIR="$CLOUD_DIR/.deploy"
 SIGNING_KEY_FILE="$REPO_DIR/firmware/keys/fw_signing_pub.pem"
+# The changelogs, as a pathspec: it matches the seven of RELEASE_CHANGELOGS in web/build-versions.mjs.
+CHANGELOGS='*CHANGELOG*.md'
+# What this script writes from the commit for the package (web/build-history.mjs and web/build-versions.mjs).
+GENERATED=(cloud/web/src/site/assets/history.json cloud/web/src/site/assets/versions.json cloud/api/src/versions.json
+  cloud/web/src/site/assets/release-notes.json)
+# git takes more than the checkout from the environment: where the repository is (a GIT_DIR or GIT_WORK_TREE that a
+# hook sets) and more config (GIT_CONFIG_COUNT). And a replace ref or a grafts file makes one commit stand in for
+# another, so that a commit on neither branch looks like one of prod and main. None of them is used here: the grafts
+# file is one that cannot exist, as /dev/null is no folder (with /dev/null itself, git prints a hint at every call).
+while read -r variable; do unset "$variable"; done < <(git rev-parse --local-env-vars 2> /dev/null)
+# Nor the ones that change what a pathspec matches: with GIT_LITERAL_PATHSPECS, GIT_GLOB_PATHSPECS or
+# GIT_NOGLOB_PATHSPECS, '*CHANGELOG*.md' matches no changelog in a folder, so the changelogs went unchecked.
+unset GIT_LITERAL_PATHSPECS GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_ICASE_PATHSPECS
+export GIT_NO_REPLACE_OBJECTS=1 GIT_GRAFT_FILE=/dev/null/none
+# Nor a hook or an fsmonitor: each runs a command that is in no commit, with the deploy's AWS profile in its
+# environment, and core.hooksPath can name a folder no check looks at (a main clone's own .githooks/, say).
+export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null \
+  GIT_CONFIG_KEY_1=core.fsmonitor GIT_CONFIG_VALUE_1=false
+# The repository whose prod and main count and where prod is pushed, GitHub's, by the names a clone gives it.
+ORIGIN_URLS=(git@github.com:ese5180/f26-t07-the-cranium.git https://github.com/ese5180/f26-t07-the-cranium.git
+  https://github.com/ese5180/f26-t07-the-cranium)
 BOOTSTRAP_STACK=cranium-ota-bootstrap
 STACK=cranium-ota
 # The log group AWS IoT writes to. The name is AWS IoT's, one per account and Region.
 IOT_LOG_GROUP=AWSIotLogsV2
 IOT_LOG_RETENTION_DAYS=90
 WORK=""
+# The commit check_prod passed, for still_checked, and what had been deployed by then, for its message.
+PROD_CHECKED=""
+DEPLOYED_SO_FAR="nothing was deployed"
 
 export AWS_REGION="${AWS_REGION:-us-east-1}"
 export AWS_DEFAULT_REGION="$AWS_REGION"
@@ -92,23 +116,119 @@ check_tools() {
   command -v base64 > /dev/null || die "base64 is not installed"
 }
 
-# The full id of the commit that is checked out, or "unknown" outside a git checkout.
+# The full id of the commit that is checked out, or "unknown" outside a git checkout. A copy with no .git of
+# its own, or with a .git that is no checkout, is "unknown" too, even inside another checkout, whose commit is
+# not the one deployed.
 source_commit() {
+  [ -e "$REPO_DIR/.git" ] && [ -z "$(git -C "$REPO_DIR" rev-parse --show-prefix 2> /dev/null)" ] ||
+    { printf 'unknown\n'; return 0; }
   git -C "$REPO_DIR" rev-parse --verify --quiet HEAD 2> /dev/null || printf 'unknown\n'
 }
 
 # The files that end up in the stack and differ from that commit, one per line. Ignored
-# files count, because the package contains them. Only what is deployed is looked at: the
+# files count, because the package contains them, and new files even with git set to hide
+# untracked files (status.showUntrackedFiles=no). Only what is deployed is looked at: the
 # firmware and the tools change all the time and are no part of the console. The history
 # file, the two versions files and the release notes are the exception, because this script
-# writes them from the commits and the changelogs themselves.
+# writes them from the commits and the changelogs themselves. So what it writes them from
+# counts instead: cloud/VERSION and the changelogs, which web/build-versions.mjs reads from
+# this checkout for the console's notes and GET /api/apps. The golden image's key counts
+# too, as a stack parameter. And so does a file git was told not to look at (hidden_files), and one whose
+# bytes are not what git has for it although git status says nothing (changed_bytes).
 # --no-optional-locks: somebody else may be working in this checkout.
 source_changes() {
-  git --no-optional-locks -C "$REPO_DIR" status --porcelain --ignored -- \
+  git --no-optional-locks -C "$REPO_DIR" status --porcelain --ignored --untracked-files=all -- \
     cloud/api/src cloud/web/src cloud/infra firmware/keys/fw_signing_pub.pem \
     ':(exclude)cloud/web/src/site/assets/history.json' \
     ':(exclude)cloud/web/src/site/assets/versions.json' ':(exclude)cloud/api/src/versions.json' \
-    ':(exclude)cloud/web/src/site/assets/release-notes.json'
+    ':(exclude)cloud/web/src/site/assets/release-notes.json' || return 1
+  # Not --ignored here: the changelogs in node_modules/ match the pattern as well.
+  git --no-optional-locks -C "$REPO_DIR" status --porcelain --untracked-files=all -- \
+    cloud/VERSION firmware/keys/golden_promote_pub.pem "$CHANGELOGS" || return 1
+  hidden_files cloud/api/src cloud/web/src cloud/infra cloud/VERSION firmware/keys "$CHANGELOGS" || return 1
+  changed_bytes cloud/api/src cloud/web/src cloud/infra cloud/VERSION firmware/keys "$CHANGELOGS"
+}
+
+# hidden_files PATH...: the files there that git was told not to look at, one per line. git status says
+# nothing of a file marked --assume-unchanged or --skip-worktree (as a sparse checkout marks the files it
+# leaves out), however it differs from the commit. ls-files -v shows those in lower case or as S, as
+# scripts/release/github-release.sh checks too.
+hidden_files() {
+  local listing
+  listing="$(git --no-optional-locks -C "$REPO_DIR" ls-files -v -- "$@")" || return 1
+  grep '^[a-zS]' <<< "$listing" || true
+}
+
+# changed_bytes PATH...: the files there whose bytes on disk are not the blob git has for them, one per line. git
+# status goes by the index's stat data and an fsmonitor, which config can bend: an fsmonitor that has missed an edit,
+# core.checkStat=minimal with core.trustctime=false and an edit that keeps the size and puts the mtime back, or a
+# clean filter, and it says nothing. So each file is hashed itself, with no filter: all in one hash-object, and one
+# at a time when that stops at a file it cannot read (one that is gone).
+changed_bytes() {
+  local listing hashes blob file
+  listing="$(git --no-optional-locks -C "$REPO_DIR" ls-files --format='%(objectname) %(path)' -- "$@")" || return 1
+  [ -n "$listing" ] || return 0
+  if hashes="$(cut -d ' ' -f 2- <<< "$listing" |
+    git -C "$REPO_DIR" hash-object --no-filters --stdin-paths 2> /dev/null)"; then
+    paste -d ' ' <(printf '%s\n' "$hashes") <(printf '%s\n' "$listing") |
+      awk '$1 != $2 { sub(/^[^ ]+ [^ ]+ /, ""); print }'
+    return 0
+  fi
+  while read -r blob file; do
+    [ "$(git -C "$REPO_DIR" hash-object --no-filters -- "$file" 2> /dev/null)" = "$blob" ] || printf '%s\n' "$file"
+  done <<< "$listing"
+}
+
+# prod_changes: what check_prod refuses, one per line. What source_changes lists, and anything else in cloud/ that
+# is not as committed, by git status, by its bytes and by its index entry: deploy.sh itself, and the scripts that
+# write the JSON that is packaged. And the ignored files in cloud/ (ignored_files).
+prod_changes() {
+  {
+    git --no-optional-locks -C "$REPO_DIR" status --porcelain --untracked-files=all -- \
+      cloud firmware/keys "$CHANGELOGS" && source_changes && changed_bytes cloud firmware/keys "$CHANGELOGS" &&
+      index_changes && ignored_files
+  } | sort -u
+}
+
+# ignored_files: the ignored files in cloud/, one per line, apart from cloud/.deploy/ and the JSON this script writes
+# (GENERATED), each a file. Not only what is packaged counts: the tests run every test file node --test finds, with
+# the deploy's AWS profile in their environment, and the root .gitignore hides cloud/api/build/x.test.mjs, say.
+ignored_files() {
+  local listing path
+  listing="$(git --no-optional-locks -C "$REPO_DIR" ls-files --others --ignored --exclude-standard --directory \
+    -- cloud)" || return 1
+  for path in cloud/.deploy/ "${GENERATED[@]}"; do listing="$(grep -vxF -- "$path" <<< "$listing" || true)"; done
+  [ -z "$listing" ] || printf '%s\n' "$listing"
+}
+
+# remove_generated: removes the JSON this script writes, or stops. It is in no check, as it is written from the commit,
+# and a failure to write a file leaves none, so that its page says it has none. So one left from an earlier run or put
+# there by hand goes first, and so does a folder in the place of one: it would hold files that no check sees (a test,
+# say), and it stops build-versions.mjs before it removes the others.
+remove_generated() {
+  local path
+  for path in "${GENERATED[@]}"; do
+    if [ -d "$REPO_DIR/$path" ] && [ ! -L "$REPO_DIR/$path" ]; then
+      die "$path is a directory, so refusing to remove it; $DEPLOYED_SO_FAR"
+    fi
+  done
+  for path in "${GENERATED[@]}"; do
+    rm -f -- "$REPO_DIR/$path" ||
+      die "could not remove $path, so $DEPLOYED_SO_FAR"
+  done
+}
+
+# index_changes: the files in cloud/, firmware/keys/ or a changelog whose index entry is not the commit's, one per
+# line. git status (and git diff --cached, and git reset --hard) compares the index with the commit through the
+# index's cache-tree, which can say that a folder is the commit's whatever its entries are, and changed_bytes
+# compares the files with the index. So the entries themselves are compared with the commit's.
+index_changes() {
+  local tree index
+  tree="$(git --no-optional-locks -C "$REPO_DIR" ls-tree -r --full-tree \
+    --format='%(objectmode) %(objectname) %(path)' HEAD)" || return 1
+  index="$(git --no-optional-locks -C "$REPO_DIR" ls-files --format='%(objectmode) %(objectname) %(path)')" || return 1
+  LC_ALL=C comm -3 <(LC_ALL=C sort <<< "$tree") <(LC_ALL=C sort <<< "$index") | sed 's/^[^ ]* [^ ]* //' |
+    { grep -E '^"?(cloud/|firmware/keys/)|CHANGELOG.*\.md"?$' || true; }
 }
 
 # Things that would otherwise fail halfway through, checked before anything changes.
@@ -526,6 +646,91 @@ write_outputs() {
   mv "$DEPLOY_DIR/outputs.json.tmp" "$DEPLOY_DIR/outputs.json"
 }
 
+# Only a commit on the prod branch goes live (docs/release-flow.md): main holds reviewed work, prod what is
+# deployed, and prod moves only to a commit of main. The commit checked out must be prod's tip or an older
+# commit of prod (a roll back), and on main as well, with cloud/, firmware/keys/ and the changelogs as committed:
+# a changed or untracked file there counts, even with git set to hide untracked files, and so does a file git
+# was told not to look at (hidden_files), a sparse checkout, a file whose bytes are not the commit's though git
+# status says nothing (changed_bytes), and an ignored file that the package holds (source_changes); other ignored
+# files (.deploy/, the generated JSON) do not. Both branches are fetched into their own refs, so nothing else that
+# fetches in this checkout can change what is compared. A work tree that config puts in another folder
+# (core.worktree) stops it, as git would check that folder instead. The commit it passed goes into PROD_CHECKED for
+# still_checked, which runs again after the tests, before the first deploy, and right before and after step 6 packages.
+# Only a folder with no .git of its own (an unpacked copy, even one inside another checkout) deploys
+# unchecked, with a warning. A .git that git cannot read (a worktree whose main clone moved) stops it, and so
+# does one that is no checkout (an empty folder, say), which git would read as part of the checkout around it.
+# CRANIUM_DEPLOY_ANY_COMMIT=1 skips the check, for an emergency the owner asked for.
+check_prod() {
+  local repo head prefix hidden changed url
+  if [ "${CRANIUM_DEPLOY_ANY_COMMIT:-}" = 1 ]; then
+    echo "Note: CRANIUM_DEPLOY_ANY_COMMIT=1, so this deploys without checking that the commit is on prod."
+    return 0
+  fi
+  if [ ! -e "$REPO_DIR/.git" ]; then
+    printf 'warning: %s\n         %s\n' "this copy is not a git checkout, so nothing shows that it is on prod." \
+      "It deploys unchecked; deploy a checkout of prod instead (docs/release-flow.md)." >&2
+    return 0
+  fi
+  repo="$REPO_DIR"
+  head="$(git -C "$repo" rev-parse --verify HEAD)" ||
+    die "git cannot read this checkout, so nothing was deployed" \
+      "A worktree whose main clone moved needs git worktree repair; or deploy another checkout of prod."
+  prefix="$(git -C "$repo" rev-parse --show-prefix)"
+  [ -z "$prefix" ] ||
+    die "git reads this copy as $prefix of another checkout, so nothing was deployed" \
+      "Its .git is not a checkout of its own. Deploy a checkout of prod."
+  [ "$(git -C "$repo" rev-parse --show-toplevel)" -ef "$repo" ] ||
+    die "git's work tree for this checkout is another folder (core.worktree), so nothing was deployed" \
+      "git would check that folder, and the package is made from this one. Deploy a checkout of prod."
+  # remote.origin.url, a pushurl or a url.*.insteadOf in config would have prod and main read from, or prod pushed to,
+  # another repository, where an unreviewed commit is on both.
+  for url in "$(git -C "$repo" ls-remote --get-url origin)" "$(git -C "$repo" remote get-url --push origin 2> /dev/null)"; do
+    printf '%s\n' "${ORIGIN_URLS[@]}" | grep -qxF -- "$url" ||
+      die "origin fetches from or pushes to $url, not the repository on GitHub, so nothing was deployed" \
+        "Check remote.origin.url, remote.origin.pushurl and url.*.insteadOf (docs/release-flow.md)."
+  done
+  git -C "$repo" fetch -q origin +refs/heads/prod:refs/remotes/origin/prod +refs/heads/main:refs/remotes/origin/main ||
+    die "could not fetch prod and main, so nothing was deployed" "Only a commit on prod is deployed (docs/release-flow.md)."
+  git -C "$repo" merge-base --is-ancestor "$head" refs/remotes/origin/prod ||
+    die "${head:0:8} is not on the prod branch, so nothing was deployed" \
+      "Deploy from a checkout of prod. prod moves only in a prod deploy the owner approved," \
+      "in step 3 of docs/release-flow.md."
+  git -C "$repo" merge-base --is-ancestor "$head" refs/remotes/origin/main ||
+    die "${head:0:8} is on prod but not on main, so nothing was deployed" \
+      "prod moves only to a commit of main (docs/release-flow.md)."
+  # git status says nothing of what a sparse checkout leaves out, nor of a file git was told not to look at.
+  [ "$(git -C "$repo" config --bool core.sparseCheckout || true)" != true ] ||
+    die "this is a sparse checkout, so nothing was deployed" \
+      "git status says nothing of the files it leaves out. Deploy a full, clean checkout of prod."
+  hidden="$(hidden_files cloud firmware/keys "$CHANGELOGS")" ||
+    die "git could not list the files of this checkout, so nothing was deployed"
+  [ -z "$hidden" ] ||
+    die "git was told not to look at files in cloud/, firmware/keys/ or a changelog, so nothing was deployed" \
+      "git ls-files -v shows them in lower case (--assume-unchanged) or as S (--skip-worktree):" "$hidden" \
+      "Deploy a full, clean checkout of prod."
+  # The changelogs too: web/build-versions.mjs makes the console's notes and GET /api/apps from them.
+  changed="$(prod_changes)" || die "git could not say what has changed in this checkout, so nothing was deployed"
+  [ -z "$changed" ] ||
+    die "cloud/, firmware/keys/ or a changelog has files that are not committed, so nothing was deployed" \
+      "Changed, new, or ignored:" "$changed" "Deploy a clean checkout of prod."
+  PROD_CHECKED="$head"
+  echo "Deploying ${head:0:8}, which is on prod and main."
+}
+
+# still_checked COMMIT: stops unless the checkout is still the commit check_prod passed, clean, and so is COMMIT,
+# the one the stack will name. The tests run after that check, and the package is made from the checkout as it is
+# then: someone may switch or edit it in between. Without the check (CRANIUM_DEPLOY_ANY_COMMIT=1, or a copy with no
+# git) it does nothing.
+still_checked() {
+  [ -n "${PROD_CHECKED:-}" ] || return 0
+  local now changes
+  now="$(source_commit)"
+  changes="$(prod_changes)" || die "git could not say what has changed in this checkout, so $DEPLOYED_SO_FAR"
+  [ "$now" = "$PROD_CHECKED" ] && [ "$1" = "$PROD_CHECKED" ] && [ -z "$changes" ] ||
+    die "the checkout changed after the prod check passed ${PROD_CHECKED:0:8}, so $DEPLOYED_SO_FAR" \
+      "It is now at ${now:0:8}${changes:+, with changes}. Deploy a checkout of prod that nothing else uses meanwhile."
+}
+
 main() {
   local arg requested_protection="" replace_signing_key=no slugs_given=no slugs slug
   local extra=()
@@ -561,6 +766,8 @@ main() {
 
   check_tools
   check_sources
+  remove_generated
+  check_prod
   # The link to a board in Memfault: from the arguments, else the environment or ~/.cranium/memfault.json.
   if [ "$slugs_given" = no ]; then
     slugs="$(memfault_slug_overrides)" || exit 1
@@ -594,6 +801,8 @@ main() {
   step "2/9 Tests"
   run_tests api
   run_tests web
+  # The tests take a while, and step 3 deploys cloud/infra/bootstrap.yaml from the checkout as it is by then.
+  still_checked "$(source_commit)"
 
   umask 077
   mkdir -p "$DEPLOY_DIR"
@@ -607,6 +816,7 @@ main() {
   local artifacts_bucket
   prepare_stack "$BOOTSTRAP_STACK"
   deploy_stack "$BOOTSTRAP_STACK" "$CLOUD_DIR/infra/bootstrap.yaml"
+  DEPLOYED_SO_FAR="only the bootstrap stack ($BOOTSTRAP_STACK) was deployed"
   artifacts_bucket="$(stack_output "$BOOTSTRAP_STACK" ArtifactsBucketName)"
   case "$artifacts_bucket" in
     ""|None) die "$BOOTSTRAP_STACK has no ArtifactsBucketName output" ;;
@@ -662,6 +872,8 @@ main() {
     fi
   fi
   echo "Built from commit $commit ($tree)"
+  still_checked "$commit"
+  remove_generated
   # What the console's History page shows. It goes into the package, and without it the
   # page says that there is none: not a reason to stop a deployment.
   node "$CLOUD_DIR/web/build-history.mjs" --repo "$REPO_DIR" --commit "$commit" --tree "$tree" \
@@ -677,6 +889,7 @@ main() {
     --template-file "$CLOUD_DIR/infra/template.yaml" \
     --s3-bucket "$artifacts_bucket" --s3-prefix "$STACK" \
     --output-template-file "$DEPLOY_DIR/packaged.yaml" > /dev/null
+  still_checked "$commit"
   local golden_key
   golden_key="$(golden_public_key)" || exit 1
   local overrides=("SigningPublicKey=$signing_key" "GoldenPublicKey=$golden_key"

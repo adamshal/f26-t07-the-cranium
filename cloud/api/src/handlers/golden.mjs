@@ -20,11 +20,12 @@
  * Each board's golden image is in its own report: Device.golden (lib/golden.mjs readGolden).
  */
 
-import { conflict, field, notFound, unprocessable } from '../http.mjs';
+import { HttpError, conflict, field, notFound, unprocessable } from '../http.mjs';
 import { change } from '../lib/audit.mjs';
 import {
   GOLDEN_FIRST_VERSION,
   RecordError,
+  boardsThatTook,
   buildGoldenDocument,
   buildGoldenJobId,
   mismatch,
@@ -266,6 +267,67 @@ export function createGoldenHandlers({ aws, config, now, randomHex }, { devices,
       if (id === null) throw new Error('No free job id after three attempts');
       entry.target = id;
       change(entry, 'promotion', null, id);
+
+      // The release may have been revoked while this request was running. Revoking cancels the promotions
+      // it can see; this one may have appeared too late for that. Unlike a deployment's image, which the
+      // bucket refuses once revoked, nothing else stands between the record and a board, so a release that
+      // cannot be read again counts as revoked.
+      let current = null;
+      try {
+        current = releaseFromItem(await aws.getRelease(releaseKey(version.parts)));
+      } catch {
+        // Left null: treated as revoked, below.
+      }
+      if (current === null || current.status !== 'active') {
+        // Nothing else cancels this job now: a revocation that listed the jobs before it existed missed it.
+        let stopped = false;
+        try {
+          const cancel = await aws.cancelJob({
+            jobId: id,
+            force: true,
+            reasonCode: 'RELEASE_REVOKED',
+            comment: actor.sub,
+          });
+          // Refused: the revocation cancelled it meanwhile, or it is over.
+          stopped = cancel.ok || cancel.reason === 'not_found' || (await aws.describeJob(id))?.status === 'CANCELED';
+        } catch {
+          // Left false: said below.
+        }
+        if (current === null) {
+          throw new Error(
+            `Release ${version.text} could not be read again; promotion ${id} was ${stopped ? '' : 'not '}cancelled`
+          );
+        }
+        if (!stopped) {
+          throw new HttpError(
+            500,
+            'revoke_incomplete',
+            `Release ${version.text} was revoked just now, but promotion ${id} could not be cancelled. ` +
+              'Revoke it again to finish.'
+          );
+        }
+        // A board that took the job in the moment it was open may seal it all the same (#345, lib/golden.mjs
+        // boardsThatTook). The job is this request's own, so whichever cancellation ended it came after.
+        let taken = null;
+        try {
+          taken = boardsThatTook(await aws.listJobExecutionsForJob(id), { ownCancel: true });
+        } catch {
+          // Left null: said below.
+        }
+        if (taken === null || taken.length > 0) {
+          const who =
+            taken === null
+              ? 'its boards could not be read, and one may have taken it already'
+              : `${taken.length === 1 ? 'board' : 'boards'} ${taken.join(', ')} had taken it already`;
+          throw new HttpError(
+            500,
+            'revoke_incomplete',
+            `Release ${version.text} was revoked just now and promotion ${id} was cancelled, but ${who}: ` +
+              'it may still make this release its golden image.'
+          );
+        }
+        throw conflict('release_revoked', `Release ${version.text} was revoked just now; the promotion was cancelled.`);
+      }
       return { status: 201, body: { promotion: await summaryOf(id) } };
     },
 

@@ -4,7 +4,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
+import java.io.File
 
 /** The serial console's rules: the firmware's limits in its own words, masking, and reading lines. */
 class SerialRulesTest {
@@ -113,6 +115,33 @@ class SerialRulesTest {
             mapOf("section" to "Section must be one of the choices"),
             SerialRules.checkCommand(status, mapOf("section" to "bogus")).errors,
         )
+    }
+
+    @Test
+    fun `the STATUS form offers the firmware's six sections, bluetooth among them`() {
+        val choices = command("STATUS").fields.single().choices!!
+        assertEquals(listOf("", "device", "wifi", "cloud", "certs", "bluetooth", "update"), choices)
+        assertEquals("STATUS|bluetooth", SerialRules.checkCommand(command("STATUS"), mapOf("section" to "bluetooth")).line)
+    }
+
+    @Test
+    fun `the STATUS sections are the firmware's status_sections, in its order`() {
+        // Read from firmware/app/src/console_cmd.c in this checkout; skipped in a copy of the app without it.
+        val source = generateSequence(File("").absoluteFile) { it.parentFile }
+            .take(8)
+            .map { File(it, "firmware/app/src/console_cmd.c") }
+            .firstOrNull { it.isFile }
+            ?.readText()
+        assumeTrue("firmware/app/src/console_cmd.c is not in this checkout", source != null)
+        // STATUS|pi is available only when the board has the Pi link; the app has no Pi-only section form.
+        val appSectionsSource = source!!.replace(
+            Regex("""#if defined\(CONFIG_APP_PI_LINK\)[\s\S]*?#endif"""),
+            "",
+        )
+        val table = Regex("""status_sections\[] = \{(.*?)\n};""", RegexOption.DOT_MATCHES_ALL).find(appSectionsSource)
+            ?: error("no status_sections in console_cmd.c")
+        val sections = Regex("""\{ "([a-z]+)", print_[a-z_]+ }""").findAll(table.groupValues[1]).map { it.groupValues[1] }.toList()
+        assertEquals(sections, command("STATUS").fields.single().choices!!.drop(1))
     }
 
     @Test

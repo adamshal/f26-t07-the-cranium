@@ -56,6 +56,7 @@ const scripts = assets.filter((name) => name.endsWith('.js'));
 // labels.js: a board's QR code and label, fetched when its page first shows them; Board setup imports it too.
 // offline.js: offline mode, a board's status over Bluetooth in the apps that offer it (docs/mobile-apps.md).
 // compare.js: a board's version timeline and the Compare page, fetched when either is first opened (docs/compare.md).
+// plays.js: what a board played, from its Raspberry Pi, fetched when a board's page is first opened.
 const ON_DEMAND = [
   'account.js',
   'apps.js',
@@ -66,17 +67,20 @@ const ON_DEMAND = [
   'db-page.js',
   'fleet.js',
   'history.js',
+  'issues-page.js',
   'labels.js',
   'live.js',
   'map.js',
   'memfault-page.js',
   'offline.js',
+  'plays.js',
   'release-notes.js',
   'reports.js',
   'serial.js',
   'setup.js',
   'team.js',
   'telemetry.js',
+  'vitals-page.js',
 ];
 // Imported by a page's script, so fetched with it and never on a cold load: the Apps page's QR encoder, and
 // the steps after a Bluetooth send, which the Bluetooth page imports.
@@ -153,7 +157,16 @@ test('the page has no inline script, style or event handler', () => {
   assert.doesNotMatch(page, /\sstyle\s*=/i);
   assert.doesNotMatch(page, /\son[a-z]+\s*=/i);
   assert.doesNotMatch(page, /javascript:/i);
-  for (const match of page.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+  // Browsers also end a script at '</script >' or '</script foo>', but not at '</scriptx>':
+  // after '</script' the end tag needs HTML whitespace (tab, LF, FF, CR, space), '/' or '>'.
+  const scriptElements = /<script\b([^>]*)>([\s\S]*?)<\/script(?:[\t\n\f\r /][^>]*)?>/gi;
+  assert.deepEqual(
+    [...'<script>a()</script ><script>b()</script foo><script>c()</scriptx>d()</script/>'.matchAll(scriptElements)].map(
+      (match) => match[2]
+    ),
+    ['a()', 'b()', 'c()</scriptx>d()']
+  );
+  for (const match of page.matchAll(scriptElements)) {
     assert.match(match[1], /\ssrc="/, 'a script element must load a file');
     assert.equal(match[2].trim(), '', 'a script element must be empty');
   }
@@ -805,7 +818,7 @@ test('no file of the site contains an e-mail address', () => {
 test('an update keeps no empty band for the download figure, and a headline is not hyphenated', () => {
   const stylesheet = readFileSync(new URL('../src/site/assets/app.css', import.meta.url), 'utf8');
   const rule = (selector) =>
-    new RegExp(`${selector.replace(/[.:()]/g, '\\$&')}[^{}]*\\{[^}]*\\}`).exec(stylesheet)?.[0] ?? '';
+    new RegExp(`${selector.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}[^{}]*\\{[^}]*\\}`).exec(stylesheet)?.[0] ?? '';
   // No band is kept for a download figure: once the percentage is gone the words stand at the top, whatever the phase.
   assert.doesNotMatch(stylesheet, /\.execution[^{}]*\.execution-state[^{}]*\{[^}]*min-height/);
   assert.match(rule('.execution-state'), /align-items: start/);

@@ -16,6 +16,10 @@ board at provisioning, and no AWS address or account is in an image.
 | `golden/cranium-<version>-<build>.signed.bin` | The frozen golden image. Only `tools/golden.py freeze` puts it there, and nothing removes it: a build never touches this folder |
 | `golden/mcuboot-before-golden.hex` | The bootloader that was on the board before the golden image, kept as the way back |
 
+The images kept here stop at 1.15.0. Later releases (1.18.0 to 1.19.3) are on the console's Firmware page, which is where
+the build uploads them. The golden image is 1.5.0; 1.19.3 can replace it over the air with a signed record, which has not been
+tried on a board ([`firmware/README.md`](../firmware/README.md#golden-image)).
+
 Three ways to put an image on a board over the air:
 
 - **From the command line:** `scripts/firmware/ota.sh` installs the newest build, and
@@ -43,17 +47,19 @@ uploaded twice, so it is refused once it has been uploaded, or once anything hig
 
 A published release on [GitHub](https://github.com/ese5180/f26-t07-the-cranium/releases) holds a signed
 image, its `latest.json` and `SHA256SUMS`, made by whoever holds the signing key with
-`scripts/release/github-release.sh`. None has been published as of 2026-11-05: the firmware's releases are on the
-console, and its git tags (`firmware-v<version>`) mark their source. A board and the
-console take such an image like one from this folder. To fetch one, for example `v1.7.0`:
+`scripts/release/github-release.sh`. Firmware 1.19.2 and 1.19.3 were published this way on 2026-11-16 (`v1.19.2`,
+`v1.19.3`), each with its signed image, `latest.json` and `SHA256SUMS`; the firmware's other releases are on the
+console, and up to 1.15.0 in this folder too. Its git tags mark their source: `v<version>` from 1.19.2, `firmware-v<version>`
+up to 1.18.0. A board and the console take such an image like one from this folder. To fetch one, for example `v1.19.3`:
 
 ```sh
-gh release download v1.7.0 --dir release && cd release && shasum -a 256 -c SHA256SUMS
+gh release download v1.19.3 --dir release && cd release && shasum -a 256 -c SHA256SUMS
 ```
 
-The artifacts of the workflow runs in the Actions tab are named `...-ci-key-not-installable`, and
-that is what they are. GitHub Actions never has the signing key, so it signs what it builds with a
-throwaway key, and MCUboot and the console both refuse those images. They show that a commit builds
+The artifacts of the workflow runs in the Actions tab (until 2026-11-21: Actions is off now, and
+`scripts/ci/local-ci.sh` keeps no artifacts) are named `...-ci-key-not-installable`, and that is what
+they are. CI never has the signing key, so it signs what it builds with a throwaway key, and MCUboot
+and the console both refuse those images. They show that a commit builds
 and what size it is. [`docs/ci.md`](../docs/ci.md) has the rest.
 
 ## `scripts/firmware/ota.sh`

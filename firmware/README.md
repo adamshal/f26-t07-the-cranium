@@ -1,8 +1,7 @@
 # Firmware
 
 Zephyr / nRF Connect SDK **v3.4.0** project for the nRF7002 DK
-(`nrf7002dk/nrf5340/cpuapp/ns`), and for the nRF5340 DK (`nrf5340dk/nrf5340/cpuapp/ns`), which has Bluetooth and
-no Wi-Fi: see [The nRF5340 DK (Bluetooth only)](#the-nrf5340-dk-bluetooth-only). One `west build` produces three images:
+(`nrf7002dk/nrf5340/cpuapp/ns`). One `west build` produces three images:
 
 | Image | Runs on | Role |
 | --- | --- | --- |
@@ -48,10 +47,7 @@ a path, build through a symbolic link that has none.
 
 ```
 app/                     application-core image and the sysbuild configuration
-  boards/                Kconfig and devicetree for the nRF7002 DK, and for the nRF5340 DK
-  prj_bt_only.conf       the nRF5340 DK's configuration in place of prj.conf: no Wi-Fi, no cloud
-  Kconfig.bt_only        the board type, the flash layout, and a board with Bluetooth only
-  bt_only_check.py       after the link of such a board's image: nothing of the cloud is in it
+  boards/                Kconfig and devicetree for the nRF7002 DK
   src/                   the application: Wi-Fi, AWS IoT, updates, the serial console
   no_bt_sysbuild.conf    a build without firmware update over Bluetooth, which is on from 1.9.0
   bt_ota_sysbuild.conf   the old switch that turned it on; it now changes nothing
@@ -82,8 +78,8 @@ limit of what they show: what the real driver and the real Wi-Fi stack do is for
 `tests/hil/console_bench.py` to find out.
 
 Neither kind of test needs a full SDK. `firmware/tests/fetch-sdk-files.sh` fetches the few files of
-it that they read, and [`docs/ci.md`](../docs/ci.md) shows how they run that way, as they do on
-GitHub Actions.
+it that they read, and [`docs/ci.md`](../docs/ci.md) shows how they run that way, as they did on
+GitHub Actions and as `scripts/ci/local-ci.sh` runs them now.
 
 ## Memory map
 
@@ -102,9 +98,10 @@ from 1.14.0 (400 KiB before). Then come 64 bytes for Memfault's reboot reason (`
 for its coredump (`MFLT_COREDUMP`, `0x2006f040`), 64 left unused, and the 64 KiB the two cores share, from
 `0x20070000`. See [Memfault](#memfault).
 
-Every build on GitHub Actions reports what each image (application, MCUboot, TF-M, network core) uses of its
+Every CI build (`scripts/ci/local-ci.sh` since GitHub Actions is off, docs/ci.md) reports what each image (application, MCUboot, TF-M, network core) uses of its
 flash and RAM and what is left, and fails when an image keeps less than its floor in `tools/memory_budgets.json`:
-for the nRF7002 DK the application keeps at least 1,000 bytes of RAM and 40 KiB of flash. After a local build,
+for the nRF7002 DK the application keeps at least 900 bytes of RAM and 37,888 bytes of flash (the floors as 1.19.3
+lowered them). After a local build,
 `python3 -I tools/memory_budget.py --build build --configuration default` prints the same table
 ([docs/ci.md](../docs/ci.md#memory-headroom)).
 
@@ -156,11 +153,13 @@ all start with `[BOOT]`.
 | `MQTT_HOST\|<endpoint>` | | change the AWS IoT endpoint only, keep the download prefix, and reconnect if there is a connection |
 | `MQTT_RECONNECT` | | drop the MQTT connection and connect again now, with the back-off from the start |
 | `STATS` | | a box with state, ID, firmware, Wi-Fi, uptime, free heap and last reset reason |
-| `STATUS` or `STATUS\|<section>` | | the configuration: `device`, `wifi`, `cloud`, `certs` or `update`. `device` also has `stuck count` (see [When the board is stuck](#when-the-board-is-stuck)), and `cloud` has `mqtt`, the state that `MQTT` starts with |
+| `STATUS` or `STATUS\|<section>` | | the configuration: `device`, `wifi`, `cloud`, `certs`, `bluetooth` or `update`. `bluetooth`, in every default nRF7002 DK build (offline mode brings the board's own passkey), has `bt passkey` (`set`, `unset`, `locked` or `unreadable`, never the passkey), `bt failures` (`n of 3`), `bt name` and `bt window`. `device` also has `stuck count` (see [When the board is stuck](#when-the-board-is-stuck)), and `cloud` has `mqtt`, the state that `MQTT` starts with |
 | `STREAM_START\|<total_bytes>\|<chunk_count>\|<crc16_hex>\|<CA or CERT>` | | start loading a certificate, at most 1800 bytes of DER |
 | `STREAM_CHUNK\|<index>\|<base64>` | | the next piece of it |
 | `STREAM_STATUS`, `STREAM_CANCEL` | | how far it is; give up on it |
 | `BUTTON\|<1 or 2>` | | a short press of a button, by the path of the real one, for a test bench |
+| `BT_PASSKEY\|<6 digits>\|<4 hex digits>` | | in every default nRF7002 DK build (`CONFIG_APP_BT_STATIC_PASSKEY`, which offline mode selects): store the board's own Bluetooth passkey and the four hex digits of the name it advertises, drawn by whoever sets the board up; it is never shown again. Refused while a Bluetooth window is open, during an update, and for a passkey of one digit six times or of a run like 123456 |
+| `BT_PASSKEY\|CLEAR` | | erase the board's own passkey: each pairing then shows a new passkey on the console, as without one |
 | `BT_OFFLINE\|NEW` | | from 1.19.0, on a board built with `CONFIG_APP_BT_OFFLINE`: draw the board's own Bluetooth passkey and name for offline mode, store them, and show the passkey once in the reply (write it down; it is shown nowhere else). From then on the board pairs with that passkey and reports none to the console, so the console's Bluetooth page cannot show it: type it when the phone or Mac asks. Run it again for a new one. The Serial console page does not offer it; Board setup's command line does. See [docs/mobile-apps.md](../docs/mobile-apps.md#offline-mode) |
 | `TEST_WIFI_DEAD` | | only in a test image built with `APP_TEST_FAULT_WIFI_DEAD`, and every other image answers `ERR unknown command`: stops the Wi-Fi chip's power, once, until a restart. Refused during an update or a trial, and on an image with no trailer |
 
@@ -806,7 +805,8 @@ line that prints a value from outside, with what becomes of it.
   or name. Every rule below holds for both, as for any source.
 - The Bluetooth passkey: `[BT] passkey 012345` never goes, nor does any `[BT]` or `[bt_ota]` line with the
   word in it. A release manager's phone gets the passkey from the shadow, for 150 s, as
-  [firmware update over Bluetooth](#firmware-update-over-bluetooth) says.
+  [firmware update over Bluetooth](#firmware-update-over-bluetooth) says. A board with a passkey of its own
+  (`BT_OFFLINE|NEW` or `BT_PASSKEY`) prints it nowhere and puts it in no shadow.
 - A line with any of `passkey`, `passphrase`, `password=`, `password:`, `psk=`, `secret`, `-----BEGIN`,
   `PRIVATE KEY` or `X-Amz-` in it, in any case, from any source. No line of this firmware has one: this is for
   the line that someone adds. `[WIFI] failed reason=wrong password` does go.
@@ -904,11 +904,11 @@ console and the apps do with them. This board is `nrf7002dk`, flash layout `1`.
   - **Over the internet**, once the download's digest is verified and again right before the bootloader is asked for
     the trial swap: an image for another board type or layout is erased, never marked, and the job fails with reason
     `incompatible_board` or `incompatible_layout`, with `[ota] ERR: Update <job> failed: incompatible_board (image is
-    for nrf5340dk)`. A protected area that is not well formed fails as `header_mismatch`.
+    for <type>)`. A protected area that is not well formed fails as `header_mismatch`.
   - **Over Bluetooth**, three times. As the upload comes in, MCUmgr's upload check hook
     (`CONFIG_MCUMGR_GRP_IMG_UPLOAD_CHECK_HOOK`) passes each piece's bytes of the protected area through the same
     reader, and refuses the piece that completes it, before it is written, with an SMP error that the phone's tool
-    shows: `[BT] refused an upload: it is for nrf5340dk, and this board is nrf7002dk`. Once it has all arrived, the
+    shows: `[BT] refused an upload: it is for <type>, and this board is nrf7002dk`. Once it has all arrived, the
     slot is read again before it is offered, and again before Button 1 marks it: refused there, it is erased, the
     window closes, and the record says `incompatible_board` or `incompatible_layout`. No SMP command can mark an image
     in any case: the image state write, which is what test and confirm are, is refused with `EACCESSDENIED` to every
@@ -989,8 +989,8 @@ of their own: the caller gives the buffer (`SESSION_JSON_MAX`, 448 bytes), and t
 each message. A text is made printable ASCII, with a quote and a backslash escaped, and cut to 48 characters; a
 message the cloud would refuse (a bad id, a time before 2024, an end before the start, a track outside its session, a
 length outside 1 to 14400 s) is not sent at all. The board has no clock of its own, so the times are Unix seconds that
-come with the data. **The Raspberry Pi link is not in this firmware yet**: it will call `session_send_session()` and
-`session_send_now()` with what Mixxx reports.
+come with the data. What Mixxx plays comes in over the Raspberry Pi link (below): in the build for a board wired to a
+Pi, each `np` goes to the cloud as a play, which needs no clock on the board.
 
 Until it is, `SESSION_TEST|<UTC time>` (in the Test bench section of `HELP`) sends a made-up session so the path can be
 tried over the air: `SESSION_TEST|2026-11-10T02:00:00Z` with the current UTC time sends three messages (the session with a
@@ -1009,7 +1009,7 @@ The console's rule `BoardSessionRule` is also in that release, and drops a messa
 
 `tests/host/test_sessions.c` checks the dates (leap days, the earliest time, every bad form), the JSON of each message
 against the cloud's contract, each refusal, the escaping, and with canary bytes on both sides that no buffer of any
-size is written past. `tests/host/test_console.c` checks `SESSION_TEST` (not connected, a bad time, the three messages)
+size is written past; from 1.20.0 also the play (below), from its own buffer and in place. `tests/host/test_console.c` checks `SESSION_TEST` (not connected, a bad time, the three messages)
 and `tests/host/test_cloud.c` the topic. On an nRF7002 DK, `SESSION_TEST` sent its three messages and the cloud kept the session, its tracks and now playing; RAM free in `STATS` was unchanged.
 
 ## Location by Wi-Fi
@@ -1133,6 +1133,65 @@ board, on 2026-11-05, 1.14.0's first two chunks reached Memfault and were acknow
 ([`docs/test-results.md`](../docs/test-results.md#firmware-1140-over-bluetooth-and-the-first-data-in-memfault)). What
 the SDK does on a crash, and the hourly heartbeat, have not been seen on a board yet.
 
+## The Raspberry Pi link
+
+On the nRF7002 DK the board is the SPI peripheral of the Raspberry Pi: SPIS3 on the Arduino SPI pins, plus a
+READY pin (D9) to the Pi (`CONFIG_APP_PI_LINK`, `src/pi/`, and the board's overlay). The Pi sends the collector's
+`np` and `hb` messages (`pi/`). Each message is printed on the serial console as `[PI] <message>`, and
+`STATUS|pi` shows the link's state, its counts, and the last `np` and `hb`. The `[PI]` message lines stay on the
+serial console; only `[PI] link up` goes to the cloud's events. The wiring, the frames and the tests are in
+[`docs/pi-link.md`](../docs/pi-link.md).
+
+### The Raspberry Pi updates and plays (from 1.20.0)
+
+From 1.20.0, the build for a board wired to a Pi (`scripts/firmware/build.sh --pi`, `CONFIG_APP_PI_DELTA`, no
+Bluetooth) does three more things over the link above, which stays as it is (`docs/pi-link.md`, "In the build for a
+board wired to a Pi"). The default build has none of them.
+
+- **Delta updates:** it keeps the Pi's image on an SD card and updates it with only the blocks that changed. The Pi
+  takes them over the same link, with request types of their own (`0x10` to `0x13`), and `STATUS|pi` counts them
+  under `pi delta`. The link's work then runs on a queue of its own, as a read from the card can wait (150 ms at
+  most). [`docs/pi-delta-update.md`](../docs/pi-delta-update.md).
+- **The Pi's own A/B updates with tryboot:** a `pi_os` job downloads the Pi's update file onto the card, checks it,
+  and offers it to the Pi, which reads it over the link (`0x20` to `0x22`, counted under `pi delta` too), says what
+  it runs in an `{"t":"os",...}` message, and says how the update went.
+  [`docs/pi-os-update.md`](../docs/pi-os-update.md).
+- **Plays:** each `np` goes to the cloud (below).
+
+None of it has been tried on hardware yet.
+
+### Plays
+
+In the build for a board wired to a Pi (`CONFIG_APP_PI_PLAYS`, which `pi_delta.conf` turns on; off in the default
+build), each `np` also goes to the cloud as a **play**, on `cranium/<thing name>/session` at QoS 0, for the console's
+Plays card and the customer site's Mixes:
+
+```json
+{"v":1,"type":"play","ageS":3,"np":{"t":"np","ti":"Strobe","ar":"deadmau5","ge":"House","bpm10":1280,"dur":600}}
+```
+
+The `np` goes as the Pi sent it, inside the play: the board checks only that it starts as an `np` and ends with a
+brace, and the cloud checks every field (`cloud/api/src/lib/sessions.mjs`, and the contract in
+[`docs/customer-data.md`](../docs/customer-data.md)), so a field the Pi adds later, such as the key, needs no new
+firmware. The board has no clock: `ageS` is how long ago the `np` came in, and the cloud dates the play from when AWS
+IoT took it, less that. The time each track played is worked out in the cloud, from one play to the next.
+
+The link keeps the last `np` for the play whole, up to 255 bytes, in a buffer of its own (`PI_LINK_PLAY_NP_MAX`; a
+longer one is printed but not sent), beside the first 128 bytes it keeps for `STATUS|pi` as without plays, and marks
+it waiting. `pi_link_plays_on_tick()`, on the main loop once a second, sends it while the cloud is connected and at
+most one every `CONFIG_APP_PI_PLAYS_INTERVAL_SECONDS` (5): of several in that time the newest goes, and the others
+count as skipped. While the board is offline the last one waits, with its age. The message is built in one buffer on
+the main loop's stack (305 bytes); what stays in RAM is the play's `np` and the counts, about 270 bytes.
+`STATUS|pi` counts them:
+
+```
+pi plays       12 sent, 1 skipped, 0 failed
+```
+
+The Pi's sender keeps up to 500 messages while the board does not answer and sends them in order once it does: after
+such a gap most of the `np` among them are skipped, and the few that go are dated when they reached the board, since an
+`np` has no time of its own. Not yet tried on hardware.
+
 ## Firmware update over Bluetooth
 
 An image can be uploaded from a phone over Bluetooth LE, for a board that has no Wi-Fi in reach or
@@ -1189,7 +1248,8 @@ image group as the only group, and Bluetooth as the only transport.
 1. Hold **Button 1** for five seconds and let go. Only a real press counts. `BUTTON|1` on the console
    does not, and neither does anything from the cloud. Bluetooth has not even been started until
    this first press. LED1 shows four short flashes, and the console says `[BT] open for 180 s`.
-2. The board advertises as `Cranium-` and four hexadecimal digits, drawn anew for each window, and on
+2. The board advertises as `Cranium-` and four hexadecimal digits, drawn anew for each window (a board with
+   a passkey of its own keeps the four stored with it: see step 3), and on
    the console as `[BT] advertising as Cranium-1A2B`. Its address is a resolvable private one that
    changes every 15 minutes (`CONFIG_BT_PRIVACY`), with a key drawn at each start that is never handed
    to anyone. Two windows within those 15 minutes do show the same address. Nothing that identifies the
@@ -1204,6 +1264,16 @@ image group as the only group, and Bluetooth as the only transport.
    attempt is over or the window closes. The console hands it only to a release manager, records each
    time it does, and not after 150 s, so the phone apps can show it to the person holding the phone.
    Nothing more goes on the air than before. An offline board has only the console.
+
+   **A board with a passkey of its own** (stored by `BT_OFFLINE|NEW` or `BT_PASSKEY`, which every default
+   nRF7002 DK build takes) is different. It advertises under the name stored with it, the same in every
+   window, so that a phone knows which board it found. It hands the Bluetooth host that passkey, prints
+   only `[BT] pairing with the board's own passkey: it is never shown here`, and puts nothing in its
+   shadow: the person types the passkey they were given. Each failed pairing with it counts, in storage and
+   across windows and restarts; after 3 (`CONFIG_APP_BT_PASSKEY_FAILURE_BUDGET`) it is locked, and the
+   board goes back to a new passkey for each attempt, on the console, until a new one is stored
+   (`STATUS|bluetooth` shows which). `src/bt/bt_passkey.h` says what a passkey that does not change
+   costs.
 4. The phone uploads a signed image to the secondary slot. The first piece has to show an image
    header with a version strictly newer than what runs, for image 0, no longer than what stops short
    of the trailer. Anything else is refused there, before anything is written. While this goes on,
@@ -1402,7 +1472,8 @@ measured how far apart two antennas this close really are.
 - A person at the board with the passkey, who can install any newer image ever signed with this key.
   It is the same person that serial recovery and the debug port already let in.
 - Someone who reads the serial port from afar, say on a logged bench, and has a phone in range during
-  a window that a person opened. The passkey is only good for one attempt.
+  a window that a person opened. A passkey the console shows is only good for one attempt; a board's own
+  passkey is never shown, and lasts until a new one is stored (`src/bt/bt_passkey.h`).
 - A denial of service during a window: an attacker can fail pairings and close it. A person presses
   again.
 - A leaked signing key: the bootloader's check is what decides what runs.
@@ -1444,7 +1515,11 @@ The network core's stacks are `hci_ipc`'s own, and nobody here has seen them run
 
 Host tests, with no board: `make -C firmware/tests/host` runs `test_bt_ota_policy.c`, every decision;
 `test_bt_ota.c`, `src/bt/bt_ota.c` against a fake of the Bluetooth host, MCUmgr and the bootloader that only
-reaches what has registered itself for that event; and `test_ota_bt.c`, what the option adds to `ota.c`.
+reaches what has registered itself for that event; `test_ota_bt.c`, what the option adds to `ota.c`; and the
+nRF7002 DK's own passkey as every default build has it: `test_bt_ota_passkey.c` (all of `test_bt_ota.c` again,
+then the passkey handed to the host and never shown, and its failures counted) and `test_console_bt_offline.c`
+(`BT_PASSKEY`, `BT_OFFLINE|NEW`, `STATUS|bluetooth` and HELP on the serial console; built a second time with two
+STATUS sections more than the nRF7002 DK has, so that their list must fit as HELP's row does).
 The rest of `ota.c` is compiled there but not exercised: a cloud update stays with `tests/hil/ota_bench.py`.
 It also runs the console's, the main loop's and the buttons' tests a second time with the option on.
 `test_golden.py` checks that `tools/store_binary.py` keeps such a build out of `binaries/`.
@@ -1522,252 +1597,6 @@ network core waits two seconds at the first press, says `the network core does n
 controller`, and goes on, and does everything else as usual. An image without it on the `hci_ipc`
 network core, the golden image for one, never starts the host, so the radio stays off and LED2 stays
 dark.
-
-## The nRF5340 DK (Bluetooth only)
-
-The nRF5340 DK is the board type `nrf5340dk` of [`docs/fleet.md`](../docs/fleet.md). It is the nRF7002 DK's SoC
-with no nRF7002 next to it: no Wi-Fi, so no AWS IoT, no jobs, no shadow, no events and no location. It updates over
-Bluetooth from a phone, or over USB, and it never reaches the cloud by itself: a phone that updates it tells the
-console what it saw. The bootloader, TF-M, the signing key, the slot size and the load address are the nRF7002 DK's,
-so the console's checks of an image hold for both.
-
-**None of this has run on a board.** It builds, its host tests pass, and the image is checked, as below. What a person
-has to try first is under [Not run on a board yet](#not-run-on-a-board-yet).
-
-| | nRF7002 DK | nRF5340 DK |
-| --- | --- | --- |
-| Main loop | `src/main.c` | `src/bt_only/bt_only_main.c` |
-| Update manager | `src/ota/ota.c`: jobs, downloads, the trial | `src/bt_only/bt_only_ota.c`: the trial only |
-| Wi-Fi, AWS IoT, shadow, heartbeat, jobs, events, commands, location | yes | none of it is in the image: the build fails if it is |
-| Passkey for Bluetooth | a new one for each attempt, on the console and in the shadow | [its own](#the-boards-own-passkey), from provisioning; a new one each time only without it |
-| Keeping an image installed over Bluetooth | it reaches the cloud, or with no Wi-Fi a person proves it | a person proves it |
-| The status characteristic of 1.14.0 | after an update's restart, once it reaches the cloud or after 30 s | [the same](#what-a-phone-reads), at once after that restart, under the board's own name |
-| Stuck timers | `wifi_silent`, `no_cloud`, `update_stall` | none: each watches Wi-Fi, the cloud or a cloud update |
-| Golden image | 1.5.0, frozen | none frozen: MCUboot has it off |
-| LEDs | LED1, LED2 | [LED1 to LED4](#leds-and-buttons) |
-| Console commands | all | no Wi-Fi, cloud or certificate commands; `BT_PASSKEY` |
-| Board type and layout, TLVs 0xA1 and 0xA2 | `nrf7002dk`, `1` | `nrf5340dk`, `1`: the same partitions, numbered per board type |
-
-`CONFIG_APP_BT_ONLY` is what makes the difference, and nothing in the nRF7002 DK's build changes with it. `sysbuild.cmake`
-gives this board `prj_bt_only.conf` in place of `prj.conf`, which is about Wi-Fi and the cloud, and
-`boards/nrf5340dk_nrf5340_cpuapp_ns.conf` after it. `Kconfig.sysbuild` leaves the nRF70 driver out for it. What the code
-every board shares asks of Wi-Fi and the cloud, `src/bt_only/bt_only_stubs.c` answers with "there is none". The shadow, the
-jobs, the events, the console's commands and the location have no function in this image at all, so code that used them
-would not link, and after the link
-`bt_only_check.py` looks at the symbol table and the bytes of the image for anything of the cloud: the heartbeat's
-JSON, `$aws/things/`, MQTT, AWS IoT, the downloader, Wi-Fi, the network stack, cJSON. It found nothing.
-
-### Build
-
-```sh
-scripts/firmware/build.sh --board nrf5340dk                    # a release, with the next version, uploaded
-scripts/firmware/build.sh --board nrf5340dk --keep --no-upload # a try at the version in firmware/app/VERSION
-```
-
-or by hand, from an nRF Connect SDK terminal:
-
-```sh
-west build -b nrf5340dk/nrf5340/cpuapp/ns --sysbuild firmware/app -d build-nrf5340dk
-```
-
-`scripts/firmware/build.sh --board nrf5340dk` builds in `build-nrf5340dk/`, and leaves
-`binaries/cranium-nrf5340dk-<version>-0.signed.bin`, with `binaries/latest-nrf5340dk.signed.bin` and its `.json`, whose
-record says `"board": "nrf5340dk"`. The nRF7002 DK's names, `build/` and `latest.signed.bin` stay what they were.
-Versions are one sequence across board types, so one version names one image ([`docs/fleet.md`](../docs/fleet.md)): it
-takes the next version above every image in `binaries/`, of either type, and an nRF5340 DK's release needs a number of
-its own.
-
-The image carries what it is compatible with, as under [Board type and compatibility](#board-type-and-compatibility):
-`0xa1` = `nrf5340dk` and `0xa2` = `1`. Layouts are numbered per board type, and this board's partitions are the nRF7002
-DK's, so its first layout is `1`, and `flash_layouts.json` holds its lines, which hash to the same SHA-256 as the nRF7002
-DK's layout 1. Its type and layout are defaults in `firmware/app/Kconfig`, next to the nRF7002 DK's
-(`CRANIUM_NRF5340DK_LAYOUT`), with the imgtool arguments: a `.conf` cannot set them. `scripts/firmware/build.sh` reads both back
-from the image, and `flash_layout.py` checks the partitions, as for the nRF7002 DK.
-
-A build of 1.14.0, with the console, Bluetooth and the status characteristic, in bytes:
-
-| Image | Used | Of |
-| --- | --- | --- |
-| Application, flash | 196,360 | 794,474 |
-| Application, RAM | 107,048 | 409,600 |
-| TF-M, flash | 80,852 | 130,560 |
-| TF-M, RAM | 29,836 | 49,152 |
-| MCUboot, flash | 43,520 | 65,536 |
-| Network core (`hci_ipc`), flash | 133,232 | 262,144 |
-| Network core, RAM | 35,168 | 65,536 |
-| Signed image | 327,605 | 933,888 |
-
-The application has no link-time optimisation here, which the nRF7002 DK needs to fit, and most of its RAM is the heap
-that `bt_ota.conf` sizes for an nRF7002 DK's Wi-Fi and TLS. MCUboot is 6,804 bytes smaller than the nRF7002 DK's,
-because it has no golden image.
-
-### Flash it the first time, over USB
-
-The board has no image of ours, and its network core needs the Bluetooth controller, which only the debug port can put
-there. Plug the DK in by its USB port (J2, the debug port), close any serial terminal on it, and from an nRF Connect SDK
-terminal:
-
-```sh
-west flash -d build-nrf5340dk --recover
-```
-
-That erases both cores, TF-M storage included, and writes MCUboot, TF-M with the application, and `hci_ipc` on the
-network core. The board starts in factory mode: LED1 flashes long every 2 seconds. From then on the application updates
-over Bluetooth, or through serial recovery (`tools/recover.py`, as on the nRF7002 DK). The network core only ever
-changes over the debug port, from a build of this board:
-
-```sh
-nrfutil device program --serial-number <probe> --core Network \
-  --firmware build-nrf5340dk/hci_ipc/zephyr/zephyr.hex \
-  --options chip_erase_mode=ERASE_RANGES_TOUCHED_BY_FIRMWARE,verify=VERIFY_READ
-```
-
-**The serial ports.** The console is on `uart0` (P0.20, P0.22), the pins it has on the nRF7002 DK. Nordic's documentation
-says that an nRF5340 DK v2.0.0 has two virtual COM ports, the first for the network core's pins (P1.00, P1.01) and the
-second for the application's `uart0`; a v1.0.0 has three, with the console the last. `tools/board.py` takes the last
-port, so it finds the console either way. MCUboot logs on `uart1`, P1.00 and P1.01, which this firmware does not hand to
-the network core: the first port. TF-M logs on P0.25 and P0.26, which are on no virtual COM port of this DK.
-
-### Provision it
-
-```sh
-python tools/provision_device.py --board nrf5340dk
-```
-
-1. In factory mode, `INIT` with its SoC's identifier, or `--id <name>`. The board restarts.
-2. It checks that the board says `board nrf5340dk` in `STATUS`, and stops if not.
-3. AWS IoT: a thing `cranium-<SoC id>` with the attribute `board=nrf5340dk`, in the device group, so that the console
-   lists it as Bluetooth only. No key and no certificate: it never connects.
-4. [The board's own passkey](#the-boards-own-passkey): six digits drawn at random and four hex digits for its name,
-   registered with the console first (`PUT /api/devices/{thing}/bluetooth-pairing`), then sent with `BT_PASSKEY`, with the
-   console's echo off. The tool never prints the passkey. A board that has one keeps it; `--new-passkey` gives it a new
-   one.
-
-It needs the AWS CLI signed in, `cloud/.deploy/outputs.json` and a console token (`CRANIUM_TOKEN` or
-`~/.cranium/console-token`). **The console has no such route yet**, and the tool stops at step 4 with nothing sent to the
-board. Until it has, `--no-register` provisions the board with no passkey of its own: each pairing then shows a new
-passkey on its serial console, as on an offline nRF7002 DK.
-
-### The board's own passkey
-
-On an nRF7002 DK the phone gets the passkey from the shadow, for 150 s. This board has no shadow, and nobody need be at
-its serial port, so it keeps one 6-digit passkey, which provisioning draws and the console keeps for the phone:
-
-- It is in TF-M's protected storage, encrypted with a key derived from the hardware unique key, as the other secrets of a
-  board are. It is read out for a window, and wiped from memory when the window closes. Nothing shows it: `STATUS|bluetooth`
-  says `set`, the console says `pairing with the board's own passkey, which the console has`, and a factory reset or
-  `BT_PASSKEY|CLEAR` erases it.
-- The board advertises as `Cranium-` and the four hex digits stored with it, in every window, so that the phone knows
-  which board it has found, and asks the console's pairing route for that name, before it pairs.
-- The Bluetooth host is handed it for LE Secure Connections pairing with MITM protection (`CONFIG_BT_APP_PASSKEY`, only
-  with `CONFIG_APP_BT_STATIC_PASSKEY`: `bt_ota.c` stops the build otherwise). Everything else is as on the nRF7002 DK: a
-  window only from a held Button 1, three failed pairings close it, no bond is kept.
-- A pairing that fails on the passkey (`BT_SECURITY_ERR_AUTH_FAIL`) is counted, in storage, across windows and restarts.
-  After 3 (`CONFIG_APP_BT_PASSKEY_FAILURE_BUDGET`) the passkey is locked: the board goes back to a new passkey for each
-  attempt, on the console, and advertises a new name each window, until `provision_device.py --board nrf5340dk
-  --new-passkey` stores a new one. LED4 lights when that happens.
-
-**What it costs, against a new passkey for each attempt.** A passkey that does not change can be learnt. Passkey entry
-commits to it one bit at a time and reveals each round's nonces as it goes, so whoever records one whole pairing, with a
-sniffer in range during a window, can work out all 20 bits afterwards: a fresh passkey is worthless by then, this one is
-good for the next window. A guess that fails gives away the bit it failed on and every bit it got right before that, two on
-average: with a fresh passkey that is worth nothing, and three guesses pair with a chance of 0.0003%; with this one the bits
-add up, which is why failures are counted for good, and why 3 lock it: an attacker who guesses from the start pairs before
-the lock with a chance of 0.02%, against 2% with a budget of 6. And the console holds a copy, so whoever can read the
-console's pairing route can pair with any of these boards while a person has a window open on it.
-
-What does not change: no window without a person holding Button 1 for 5 s, and it closes after 3 minutes; nothing but a
-newer image signed with this project's key, for this board type and layout, can be uploaded; nothing installs without a
-second press; the image runs on trial and reverts unless a person proves it. A passkey that got out lets someone in
-range during a window upload a signed newer image, which a person still has to choose to install. The status
-characteristic needs no pairing on any board, so a passkey adds nothing there. Store a new one whenever that may have
-happened. `src/bt/bt_passkey.h` has all of this, and the arithmetic.
-
-### Update it from a phone
-
-1. At the board, hold **Button 1** for 5 s and let go. LED1 flashes four times: Bluetooth is open for 3 minutes.
-2. The phone finds `Cranium-3F9C`, asks the console for its passkey (`GET /api/pairing/Cranium-3F9C`), and pairs with it.
-   LED3 lights while it is connected, and LED1 double-flashes once it is paired.
-3. The phone follows the window, the upload and the offer on [the status characteristic](#what-a-phone-reads), as on an
-   nRF7002 DK.
-4. It uploads the image, as **Image Upload** in nRF Connect Device Manager does, not Firmware Upgrade, whose test command the
-   board refuses. LED3 blinks fast while it arrives. As the image's protected TLVs go past, the upload hook refuses an image
-   for another board type or flash layout, whatever tool sent it (`refused an upload: it is for nrf7002dk, and this board
-   is nrf5340dk`), as [Board type and compatibility](#board-type-and-compatibility) says; an nRF7002 DK image from before
-   1.13.0, which says nothing and so is an nRF7002 DK's, at its first piece. LED4 lights.
-5. When it has arrived LED1 blinks fast: **Button 1** installs it, **Button 2** erases it. The board restarts, and the
-   bootloader swaps it in, about a minute and a half with every LED dark. The phone has heard that Button 1 was pressed
-   before the board restarts.
-6. For 2 minutes from the restart the board advertises its status, under its own name: the phone that sent the image
-   reads how it went, with no pairing, and LED3 lights while it is connected.
-7. The new image runs on trial, LED1 flashing three times. **To keep it**, once it has run 60 s, hold Button 1 again, pair,
-   and have the phone read the image list (`image list` in SMP). The board confirms it: `succeeded, proof person`. There is
-   no Wi-Fi stack to have answered and no cloud to wait for, so that is all a proof takes here. With nobody doing that, the
-   trial's deadline restarts it at 5 minutes, unconfirmed, and the bootloader puts the old image back: `rolled_back` at the
-   next boot, and LED4.
-
-Without our apps, nRF Connect Device Manager does the same, with the passkey from the console or, with none stored, from
-the serial console. An image on trial with no record of how it got there, which only a failed write can leave, cannot be
-proved by anyone here, and reverts.
-
-### What a phone reads
-
-The status characteristic of 1.14.0, as on an nRF7002 DK: one characteristic in a service of its own, read and notify,
-64 bytes, with no pairing, and nothing in it that names the board (`src/bt/bt_status.h`, and its layout under
-[The status characteristic](../docs/mobile-apps.md#the-status-characteristic) in `docs/mobile-apps.md`). It follows a
-window as it goes, and after the restart that an update over Bluetooth asked for it says how that went. Two things
-differ here:
-
-- After that restart it is advertised at once. An nRF7002 DK waits until it reaches the cloud, or 30 s, so that Wi-Fi
-  and TLS take their share of the heap first; this board has neither, and no cloud that would come. It goes under the
-  board's own name, `Cranium-3F9C`, so the phone that sent the image finds the board it sent it to.
-- Its last update is the one over Bluetooth, or none: there is no cloud update for it to tell of.
-
-A link made to read it never pairs, so the board's own passkey is not read for it, and it cannot get at SMP. To keep an
-image on trial a person still opens a window, pairs, and reads the image list.
-
-### LEDs and buttons
-
-| LED | Shows |
-| --- | --- |
-| LED1, LED2 | What `ui.c` shows on an nRF7002 DK, where the state exists here: a long flash every 2 s, factory mode; a short flash every 2 s, set up but no passkey of its own, so a phone cannot pair without the serial console; LED1 and LED2 taking turns, ready; four flashes, Bluetooth open; double flash, a phone paired; fast blink, an image has arrived; triple flash, on trial |
-| LED3 | The phone: on while one is connected, blinking fast while an image arrives |
-| LED4 | Trouble: on for 30 s after a failed pairing, a refused command or upload, an image that cannot be installed, a controller that did not start, a locked passkey, or, at boot, an update that did not stay |
-
-The buttons are the nRF7002 DK's: **Button 1** held 5 s opens Bluetooth, and in a window installs what has arrived;
-**Button 2** closes a window or erases what has arrived, and held 5 s is a factory reset, which erases the passkey too.
-Button 3 and Button 4 do nothing. `src/bt_only/bt_only.h` has the LEDs, and `src/bt_only/bt_only_leds.c` drives LED3 and LED4.
-
-### The console
-
-The same console, on the same pins. The Wi-Fi, cloud and certificate commands (`WIFI`, `WIFI_SEC`, `CLEAR_WIFI`, `NET`,
-`CLOUD`, `KEYGEN`, `MQTT`, `MQTT_HOST`, `MQTT_RECONNECT`, `RESET_CONFIG`, `STREAM_*`) are still in its table and each
-says `ERR not on this board: an nrf5340dk has Bluetooth only, no Wi-Fi and no cloud`, in factory mode too, and before it
-could look at what was typed after the name. HELP leaves them out. `STATUS` has the sections `device`, `bluetooth` and
-`update`; `device` says `board nrf5340dk` and `layout 1`, as it says `nrf7002dk` and `1` on the other board, and
-`bluetooth` has `bt passkey` (`set`, `unset`, `locked`, `unreadable`), `bt failures 0 of 3`, `bt name` and `bt window`.
-The status box says `Board nrf5340dk, Bluetooth only` where the nRF7002 DK's says what its Wi-Fi is doing.
-
-| Command | |
-| --- | --- |
-| `BT_PASSKEY\|<6 digits>\|<4 hex digits>` | store the board's own passkey and the name it advertises, with no failures; refused while a window is open or an update is under way, and for a pattern such as `123456` or `000000` |
-| `BT_PASSKEY\|CLEAR` | erase them: each pairing then shows a new passkey here |
-
-### Not run on a board yet
-
-Everything above has run only as a build and as host tests. On the first bring-up, with a serial monitor on the console,
-the debug port, and nRF Connect Device Manager:
-
-- That the board boots at all: TF-M, the QSPI flash from the non-secure side, the network core's controller, and the LEDs
-  on P0.28 to P0.31.
-- Which virtual COM port is which, on this DK's revision.
-- Protected storage: `BT_PASSKEY`, a restart, `STATUS|bluetooth` still `set`, and a factory reset that clears it.
-- That a phone pairs with the stored passkey, with a wrong one fails and counts, and that three lock it.
-- An upload, a refused one for an nRF7002 DK image, the install, the swap from QSPI, the trial, and a proof by a person;
-  and the revert with nobody there.
-- Reading the status characteristic with a phone in a window and in the 2 minutes after an update's restart, and that a
-  link made for it cannot pair.
-- The stack sizes and the heap, as under [Before relying on it](#before-relying-on-it).
 
 ## Golden image
 
@@ -1862,15 +1691,21 @@ its build says so.
    board, a group or every board that runs the release. The console checks the record's signature with the
    stack's copy of the public key and that it names that release's image hash, size and version.
 4. Each board checks the record (format, its own running version, confirmed, a counter above the one in its
-   info sector), writes it into the **request sector**, answers the job IN_PROGRESS and restarts when it has had
-   no update and no Bluetooth session for 10 s.
+   info sector) and answers the job IN_PROGRESS (`"step":"settling"`). From 1.19.5 it writes nothing yet: after
+   20 s with no update and no Bluetooth session it looks at the job once more, as an update does before its
+   restart, and only if the job is still in progress does it write the record into the **request sector** and
+   restart. A promotion whose cancellation AWS IoT has applied by that look, by a revoke for one, is never sealed
+   (#345). AWS IoT applies a forced cancellation 5 to 15 s after it is asked for, so one asked for less than about
+   15 s before the look can still be sealed. A restart before the look seals nothing. Up to 1.19.4 the board wrote
+   the record as it answered and restarted 10 s later, so a cancellation after it took the job changed nothing.
 5. At that start the bootloader checks it again: signature with the compiled-in key, counter above the floor it
    keeps, and the image in the primary slot good, the one the record names, and confirmed (a trailer with
    image_ok set, or none). It copies the image into `golden_partition`, checks the copy, stores the new pin and
    counter, writes the record to the **info sector**, answers `sealed` and restarts. A refusal is answered with its
    reason (`bad_signature`, `not_newer`, `not_running`, `not_confirmed`, `bad_record`, `flash_error`) and nothing
-   is written. The job ends SUCCEEDED, or FAILED with that reason, or `bootloader_unsupported` on a bootloader
-   without promotion. The board's page shows its golden version, counter and the last answer.
+   is written. The job ends SUCCEEDED (`"step":"sealed"` from 1.19.5), or FAILED with that reason, or
+   `bootloader_unsupported` on a bootloader without promotion. The board's page shows its golden version, counter
+   and the last answer.
 
 | Where | What | Who writes it |
 | --- | --- | --- |

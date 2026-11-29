@@ -5,8 +5,12 @@
 // deployment to say.
 
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
+
+import { buildGoldenJobId } from '../src/lib/golden.mjs';
+import { buildJobId } from '../src/lib/jobs.mjs';
+import { buildPiJobId } from '../src/lib/pi-images.mjs';
 
 const read = (name) => readFileSync(new URL(`../../${name}`, import.meta.url), 'utf8');
 const template = read('infra/template.yaml');
@@ -722,6 +726,7 @@ test('staged rollouts move on every minute, in a function of their own that can 
       'CheckScheduleCreators',
       'StartAndReadDeployments',
       'CancelAndReadJobs',
+      'CancelRevokedPromotions',
       'ReadOneExecution',
       'ReadBoards',
       'ListBoards',
@@ -809,6 +814,23 @@ test('staged rollouts move on every minute, in a function of their own that can 
   assert.equal(/Action: \S+:\*/.test(role), false);
   assert.ok(statement(role, 'PassPresignRoleToIot').includes('iam:PassedToService: iot.amazonaws.com'));
   assert.ok(block(block(template, 'Outputs', 0), 'RolloutsFunctionName').includes('Value: !Ref RolloutTickFn'));
+
+  // The sweep of golden image promotions (console 2.31.5, handlers/golden-sweep.mjs): AWS IoT checks the job's own
+  // ARN, so an open promotion of a revoked release can be cancelled only if gold-* is named for CancelJob, and its
+  // executions read after the cancel (console 2.31.7, #345: a board that had taken it) only if it is named for
+  // ListJobExecutionsForJob. Named for those alone: the tick makes no promotion and reads nothing else of their jobs.
+  const promotion = buildGoldenJobId('1.19.3+0', 1, Date.UTC(2026, 10, 28, 12, 0, 0), 'a1b2');
+  const sweep = statement(role, 'CancelRevokedPromotions');
+  assert.deepEqual(
+    [...sweep.matchAll(/iot:(\w+)/g)].map((match) => match[1]),
+    ['CancelJob', 'ListJobExecutionsForJob']
+  );
+  assert.deepEqual(jobPatterns(sweep), ['gold-*']);
+  assert.ok(promotion.startsWith('gold-'), `gold-* does not cover a promotion (${promotion})`);
+  assert.equal((role.match(/:job\/gold-/g) ?? []).length, 1);
+  for (const sid of ['StartAndReadDeployments', 'CancelAndReadJobs', 'ReadOneExecution']) {
+    assert.deepEqual(jobPatterns(statement(role, sid)), ['cranium-*'], sid);
+  }
 });
 
 // The customer site (docs/customer-site.md).
@@ -1239,8 +1261,23 @@ test("the phone apps' pages may call the API from any origin, with no credential
   // A token travels in a header; no cookie of this API is ever sent across origins.
   assert.ok(cors.includes('AllowCredentials: false'));
   assert.match(cors, /MaxAge: \d+/);
-  // The only CORS of the stack: the functions answer no preflight and add no such header themselves.
-  assert.equal((template.match(/CorsConfiguration:/g) ?? []).length, 1);
+  // The only CORS of the stack but the firmware bucket's PUT (below): the functions answer no preflight and add no
+  // such header themselves.
+  assert.equal((template.match(/CorsConfiguration:/g) ?? []).length, 2);
+});
+
+test('a browser may PUT a Pi image package to the firmware bucket with a presigned URL, and do nothing else there', () => {
+  const bucket = block(template, 'FirmwareBucket');
+  const cors = block(bucket, 'CorsConfiguration', 6);
+  assert.match(cors, /AllowedMethods:\n\s*- PUT\n\s*AllowedOrigins:/, 'PUT only: nothing is read this way');
+  assert.match(cors, /AllowedOrigins:\n\s*- '\*'\n\s*AllowedHeaders:/);
+  assert.match(cors, /AllowedHeaders:\n\s*- if-none-match\n\s*- content-type\n\s*MaxAge: \d+/);
+  assert.equal(cors.includes('ExposedHeaders'), false);
+  // The write-once rule stays: a PUT under firmware/ without "only if new" is refused whoever sends it.
+  assert.match(block(template, 'FirmwareBucketPolicy'), /DenyOverwritingFirmware/);
+  // The console's pages may send to the bucket's origin, and only the console's (cloud/web/src/server.mjs).
+  const web = block(template, 'WebFn');
+  assert.ok(web.includes("UPLOAD_ORIGIN: !Sub 'https://${FirmwareBucket}.s3.${AWS::Region}.amazonaws.com'"));
 });
 
 test("the phone apps' bundle has a route of its own to the web function, public and with its own limits", () => {
@@ -1262,7 +1299,7 @@ test('provisioning through the console: the IoT actions it needs, on the boards,
   const thing = "'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:thing/cranium-*'";
   const cert = "'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:cert/*'";
 
-  assert.deepEqual(actions('RegisterBoards'), ['iot:CreateThing', 'iot:UpdateThing']);
+  assert.deepEqual(actions('RegisterBoards'), ['iot:CreateThing']);
   assert.ok(statement(role, 'RegisterBoards').includes(`Resource: !Sub ${thing}`));
   assert.deepEqual(actions('PutBoardsInTheGroup'), ['iot:AddThingToThingGroup']);
   assert.ok(statement(role, 'PutBoardsInTheGroup').includes('- !GetAtt DeviceGroup.Arn'));
@@ -1293,4 +1330,58 @@ test('provisioning through the console: the IoT actions it needs, on the boards,
   assert.ok(variables.includes(`FIRMWARE_DOWNLOAD_PREFIX: ${prefix}`));
   // The same prefix as the output provision_device.py reads.
   assert.ok(block(template, 'FirmwareDownloadPrefix').includes(prefix));
+});
+
+/** The job ARNs a statement or a condition names, as patterns: "job/cranium-*" matches job/cranium-1-2-... */
+function jobPatterns(text) {
+  return [...text.matchAll(/:job\/([A-Za-z0-9_*-]+)'/g)].map((match) => match[1]);
+}
+
+const matchesJob = (patterns, id) =>
+  patterns.some((pattern) => new RegExp(`^${pattern.replace(/[-]/g, '\\-').replaceAll('*', '.*')}$`).test(id));
+
+// Every kind of job the console makes (console 2.30.4): a firmware deployment (cranium-), a golden image
+// promotion (gold-, console 2.27.7) and a Raspberry Pi image deployment (pi-, console 2.30.0). AWS IoT checks
+// the job's own ARN for CreateJob, DescribeJob, CancelJob and the reads of its executions, so a kind the API
+// role does not name is refused with AccessDenied once deployed, though every test with the fake AWS passes.
+test('the API role may make, read and cancel every kind of job the console makes', () => {
+  const at = Date.UTC(2026, 10, 25, 12, 0, 0);
+  const ids = {
+    firmware: buildJobId({ major: 1, minor: 20, revision: 1, build: 0 }, at, 'a1b2'),
+    golden: buildGoldenJobId('1.19.3+0', 1, at, 'a1b2'),
+    pi: buildPiJobId('2026.11.24-1', at, 'a1b2'),
+  };
+  const role = block(template, 'ApiRole');
+  for (const sid of ['CreateDeployments', 'CancelAndReadDeployments', 'ReadOneExecution']) {
+    const patterns = jobPatterns(statement(role, sid));
+    // These three kinds and nothing wider: job/* would cover every id below and still pass.
+    assert.deepEqual([...patterns].sort(), ['cranium-*', 'gold-*', 'pi-*'], `${sid} names other jobs`);
+    for (const [kind, id] of Object.entries(ids)) {
+      assert.ok(matchesJob(patterns, id), `${sid} does not cover a ${kind} job (${id})`);
+    }
+  }
+});
+
+// A Pi image deployment's document has a download URL that AWS IoT signs with the presign role, as a firmware
+// deployment's does; the role's trust names the jobs it may sign for. A golden promotion has no URL.
+test('AWS IoT may sign the download URL of a firmware deployment and of a Pi image deployment', () => {
+  const at = Date.UTC(2026, 10, 25, 12, 0, 0);
+  const trust = block(block(template, 'PresignRole'), 'AssumeRolePolicyDocument', 6);
+  const patterns = jobPatterns(trust);
+  assert.ok(matchesJob(patterns, buildJobId({ major: 1, minor: 20, revision: 1, build: 0 }, at, 'a1b2')));
+  assert.ok(matchesJob(patterns, buildPiJobId('2026.11.24-1', at, 'a1b2')), 'a Pi job cannot have its URL signed');
+  // Still only this account's own jobs, and nothing else of AWS IoT.
+  assert.ok(trust.includes('aws:SourceAccount: !Ref AWS::AccountId'));
+  assert.deepEqual([...patterns].sort(), ['cranium-*', 'pi-*']);
+  // A golden promotion has no URL to sign, so its jobs stay out.
+  assert.equal(matchesJob(patterns, buildGoldenJobId('1.19.3+0', 1, at, 'a1b2')), false);
+});
+
+// A new kind of job comes with a new caller of createJob: it has to join the ids above, and the roles.
+test('only the three kinds of job above are created', () => {
+  const src = new URL('../src/', import.meta.url);
+  const creators = readdirSync(src, { recursive: true }).filter(
+    (name) => name.endsWith('.mjs') && readFileSync(new URL(name, src), 'utf8').includes('.createJob(')
+  );
+  assert.deepEqual(creators.sort(), ['handlers/deployments.mjs', 'handlers/golden.mjs', 'handlers/pi-images.mjs']);
 });

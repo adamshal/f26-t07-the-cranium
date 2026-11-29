@@ -1,8 +1,8 @@
 # docs
 
-One line for each document here. The course manual's own sections are in the [root README](../README.md);
-the firmware is described in [`firmware/README.md`](../firmware/README.md) and the scripts in
-[`scripts/README.md`](../scripts/README.md).
+One line for each document here. The course manual's own sections are in the [root README](../README.md), except the
+demonstrations (3.5 to 3.7), which are in [`demonstrations.md`](demonstrations.md); the firmware is described in
+[`firmware/README.md`](../firmware/README.md) and the scripts in [`scripts/README.md`](../scripts/README.md).
 
 ## Firmware updates and the cloud
 
@@ -22,14 +22,17 @@ the firmware is described in [`firmware/README.md`](../firmware/README.md) and t
 | [`search-filters.md`](search-filters.md) | Search and filters on the console's long lists, kept in the page's address |
 | [`audit-diff.md`](audit-diff.md) | What each activity entry changed, before and after, and what is never recorded |
 | [`memfault.md`](memfault.md) | Memfault: crashes, reboots and fleet metrics, sent over the AWS IoT connection |
+| [`own-observability.md`](own-observability.md) | Our own Memfault: Issues and Vitals built from what the boards already send, and the plan for coredumps, heartbeat metrics, logs and the rest |
 | [`raspberry-pi-ota.md`](raspberry-pi-ota.md) | The Raspberry Pi's operating system and its over-the-air updates |
+| [`pi-delta-update.md`](pi-delta-update.md) | Pi updates through the board: only the changed blocks, the SD card, and the SPI protocol the Pi's side implements (firmware 1.20.0, on #58) |
+| [`pi-os-update.md`](pi-os-update.md) | The Pi's own A/B updates with tryboot through the board: the file on the SD card, the Pi's requests and status, the job's result (firmware 1.20.0, on #58) |
 
 ## Boards
 
 | Document | What it covers |
 | --- | --- |
 | [`new-board-setup.md`](new-board-setup.md) | Setting up a blank board, with the script or by hand |
-| [`led-guide.md`](led-guide.md) | What every LED pattern on the nRF7002 DK and the nRF5340 DK means, and what to do about it |
+| [`led-guide.md`](led-guide.md) | What every LED pattern on the nRF7002 DK means, and what to do about it |
 | [`code-map.md`](code-map.md) | Where in the code to point for the 3.11 demo, by file and function |
 | [`fleet-demo.md`](fleet-demo.md) | What to show, in order, for the 3.11 fleet-management checkoff |
 
@@ -67,13 +70,16 @@ Adam's `LICENSE` and `NOTICE.md`; Hapimatic (AGPL-3.0) is downloaded by `setup.s
 | [`desktop-app.md`](desktop-app.md) | The desktop app for Windows and Linux |
 | [`desktop-windows.md`](desktop-windows.md) | The desktop app on Windows |
 | [`desktop-linux.md`](desktop-linux.md) | The desktop app on Linux |
+| [`mac-app.md`](mac-app.md) | The Mac app: the console's own pages in a native macOS app, with the serial console and Board setup |
 
 ## The project
 
 | Document | What it covers |
 | --- | --- |
 | [`ci.md`](ci.md) | Continuous integration: what runs, what it proves and what it does not |
+| [`code-scanning.md`](code-scanning.md) | The CodeQL alerts: which were fixed, and why the rest are false positives |
 | [`test-results.md`](test-results.md) | Test results |
 | [`roadmap.md`](roadmap.md) | What was done lately, what is in progress, what is planned next, and what is on hold |
 | [`feature-catalog.md`](feature-catalog.md) | Every feature of the platform in one place, with where it lives and how to reuse it on another IoT device; updated as features merge |
 | [`versions.md`](versions.md) | Versions of the firmware, console and apps, and the rule for raising them |
+| [`demonstrations.md`](demonstrations.md) | The course manual's demonstrations: 3.5 wireless demo and secure firmware updates, 3.6 fleet management, 3.7 closing the loop |

@@ -5,27 +5,34 @@ web console, sees its version, deploys it to boards and watches each board updat
 console only verifies signatures: it holds the public half of the signing key and can
 never sign anything.
 
-Today it updates the nRF boards. Updating the Raspberry Pi through the same console is
-planned; [docs/raspberry-pi-ota.md](../docs/raspberry-pi-ota.md#decision) describes what
-that needs here.
+It updates the nRF boards. From console 2.30.0 its Firmware page also takes Raspberry Pi
+image packages and deploys them as `pi_delta` jobs (`pi-*`) to the nRF7002 DKs wired to a
+Pi, and the board passes on only the blocks that changed
+([docs/aws-iot.md](../docs/aws-iot.md#the-raspberry-pi)). The board side, firmware 1.20.0
+built with `--pi`, is still in review in draft PR #321
+([docs/raspberry-pi-ota.md](../docs/raspberry-pi-ota.md)).
 
-Console 2.1.0 is deployed (bcc5a19, `cloud/CHANGELOG.md`). The team's console is at
+Console 2.31.3 is the version deployed (tag `console-v2.31.3`); `cloud/VERSION` is 2.31.5,
+merged and not deployed yet. [docs/versions.md](../docs/versions.md) keeps which version is
+live, and `cloud/CHANGELOG.md` what each one changed. The team's console is at
 https://console.craniumiot.com. https://craniumiot.com is the customer site, whose Admin
 sign-in opens the same console at https://craniumiot.com/admin, and
 https://www.craniumiot.com sends the browser to the bare name. All four of the team are
 release managers.
 
-It is two CloudFormation stacks, deployed with the AWS CLI, by the Deploy console workflow of GitHub Actions or
-from the owner's laptop ([Deploy](#deploy)):
+It is two CloudFormation stacks, deployed with the AWS CLI by `cloud/deploy.sh` from the owner's laptop; the Deploy
+console workflow of GitHub Actions is off with the rest of Actions since 2026-11-24 ([Deploy](#deploy)):
 
 - `cranium-ota-bootstrap` (`infra/bootstrap.yaml`): the bucket that the Lambda code is
   uploaded to.
 - `cranium-ota` (`infra/template.yaml`): everything else.
   - An HTTP API with two Lambda functions: one serves the console's pages (and the
     customer site's, and a public home page when one is configured, which it is not now),
-    one is the console's API. A third, the recorder, has no route: three AWS IoT rules
-    hand it every shadow report, every connection and, from firmware 1.12.0, every console
-    line of a board, and it writes the boards' event log
+    one is the console's API. A third, the recorder, has no route: four AWS IoT rules
+    hand it every shadow report, every connection, from firmware 1.12.0 every console
+    line of a board and, from console 2.23.0, each session a board sends on
+    `cranium/<thing>/session` (`BoardSessionRule`: sessions, now playing and, from 2.29.0,
+    plays), and it writes the boards' event log
     ([docs/aws-iot.md](../docs/aws-iot.md#the-event-log)).
   - A Cognito user pool for sign-in. Accounts are created by an administrator, and
     the console asks for a password and a code from an authenticator app at every
@@ -40,6 +47,9 @@ from the owner's laptop ([Deploy](#deploy)):
   - A bucket for firmware images. An image is written once and never overwritten.
   - Three DynamoDB tables: the releases, the audit log, and the boards' event log (events
     kept 90 days, readings 7), which the Events and Diagnostics pages read.
+  - From 2.4.0, the live updates ([docs/live.md](../docs/live.md)): a WebSocket API
+    (`LiveApi`), its function (`LiveFn`) and a fourth table, `ConnectionsTable`, of the open
+    pages, which are told to read again when something changes.
   - In AWS IoT: the thing group `cranium-devices`, the device policy `cranium-device`,
     and the role AWS IoT Jobs uses to sign short-lived download links.
   - For the fleet ([docs/fleet.md](../docs/fleet.md)): the staged rollouts' schedule, the
@@ -172,16 +182,26 @@ address. `CustomerSelfSignUp` stays `false`: customers are invited from the Cust
 
 ## Deploy
 
-**From GitHub Actions**, which needs no access to the AWS account: Actions → **Deploy console** → **Run
-workflow** on `main`. Anyone with write access to the repository can run it, and there is no approval step. Pushing a
-tag `console-v<version>` starts it too; any other branch gets no AWS credentials.
+Only a commit on the `prod` branch, and on `main`, is deployed: `main` holds reviewed work, and `prod` moves forward to
+it at a prod deploy ([docs/release-flow.md](../docs/release-flow.md)). `cloud/deploy.sh` refuses any other commit, so a
+merge to `main` deploys nothing. A prod deploy happens only when the owner starts it, after approving its deploy
+package; nothing deploys on a merge, a tag, a schedule or overnight, and testing happens on `main`, never by deploying
+([docs/release-flow.md](../docs/release-flow.md#who-starts-a-prod-deploy)).
+
+**From GitHub Actions**, which needs no access to the AWS account: only once the workflow is on again in a form that
+follows that rule, with no start on a tag push and only a run on `prod` that the owner starts. As it stands, it starts on
+a `console-v*` tag, anyone with write access to the repository can run it, and there is no approval step. Run on `main`
+it stops at the prod check unless `main` and `prod` are the same commit, and any other branch, `prod` included, gets no
+AWS credentials. Those changes, to its `.github/` file and to the role's trust, need the owner's approval
+([docs/release-flow.md](../docs/release-flow.md#open-for-the-owner-to-decide)).
 The workflow assumes the role of [`infra/github-deploy.yaml`](infra/github-deploy.yaml) over OIDC and runs
 `cloud/deploy.sh`, exactly as below. The owner's one-time steps (the role's stack, the repository variables
 `AWS_DEPLOY_ROLE_ARN` and `AWS_REGION`) and what replaces `~/.cranium` on the runner are in
 [docs/ci.md](../docs/ci.md#deploying-the-console-from-github-actions).
 
-**From the owner's laptop**, the fallback, and the way to give template parameters or `--replace-signing-key`,
-which the workflow does not take:
+**From the owner's laptop**, the way while Actions is off, from a checkout of `prod` by the steps in
+[docs/release-flow.md](../docs/release-flow.md#a-prod-deploy), and the way to give template parameters or
+`--replace-signing-key`, which the workflow does not take:
 
 ```sh
 cloud/deploy.sh
@@ -286,8 +306,8 @@ the controls of the old role.
 cloud/smoke.sh          # the console answers, the API refuses anonymous calls and
                         # accounts that do not exist, the sign-in page loads, the API
                         # function can reach its data
-cloud/logs.sh api       # or: web, events, location, memfault, memfault-errors, signin,
-                        # access, iot
+cloud/logs.sh api       # or: web, events, live, location, memfault, memfault-errors,
+                        # signin, access, iot
 ```
 
 | What you see | Where to look |
@@ -303,7 +323,7 @@ cloud/logs.sh api       # or: web, events, location, memfault, memfault-errors, 
 | A board's events are missing from the Events page | `logs.sh events`: one `recorded` line per report of a board, or `message_ignored` with why. No line at all: the AWS IoT rules did not invoke the recorder |
 | A board's log is missing from the Events page | The board runs firmware 1.12.0 or later, and the device policy allows `cranium/<thing>/events` (else its serial console says `AWS IoT closed the connection right after an event`). `logs.sh events`: `recorded` with a `tag` per line, `line_withheld` for a line with a passkey or a password in it, `line_repeated` for one sent twice |
 | A sign-in is not in the activity log | It is recorded by the first request of it that reaches the API function; `logs.sh api` shows `sign_in_unrecorded` with why when it could not be written, and the next request tries again |
-| A revocation answers that it is not complete, or a release shows as not completely revoked | Revoke it again. The release is marked, so nothing new can start; blocking the image or cancelling a deployment did not go through, or a board is still at work that could not be stopped (see below). The answer says which |
+| A revocation answers that it is not complete, or a release shows as not completely revoked | Revoke it again. The release is marked, so nothing new can start; blocking the image, cancelling a deployment or cancelling one of its golden promotions (from 2.31.3) did not go through or could not be confirmed, or a board is still at work that could not be stopped (see below). The answer says which |
 
 Search the access log with text patterns, for example
 `cloud/logs.sh access --filter-pattern '"invalid_token"'`. API Gateway cannot escape
@@ -333,10 +353,15 @@ aws s3api put-object-tagging --bucket <FirmwareBucketName> \
   --key firmware/<sha256 of the image>.bin --tagging 'TagSet=[{Key=revoked,Value=true}]'
 # 2. Stop the boards that have started.
 aws iot cancel-job --job-id <deployment id> --force --reason-code RELEASE_REVOKED
+# 3. Cancel the release's golden promotions not yet taken (gold-<major>-<minor>-<revision>-b<build>-...).
+aws iot cancel-job --job-id <gold-... id> --force
 ```
 
-Then revoke the release in the console as soon as it answers again, so that it cannot
-be deployed any more. These two commands leave no entry in the activity log.
+Blocking the image does not stop a golden promotion, which downloads nothing, so step 3
+is needed for each open `gold-*` job of the release that `aws iot list-jobs` shows. Then
+revoke the release in the console as soon as it answers again, so that it cannot be
+deployed any more; from 2.31.3 the revocation cancels those promotions too. These
+commands leave no entry in the activity log.
 
 ### A board at work on a cancelled deployment
 
@@ -586,35 +611,38 @@ Its entries expire with its retention period.
 ## The fleet
 
 Board types, groups and staged rollouts ([docs/fleet.md](../docs/fleet.md); how the console does them is in
-[docs/aws-iot.md](../docs/aws-iot.md#the-fleet-board-types-groups-and-staged-rollouts)). All of it is on the **Fleet**
-page, and some of it on the others.
+[docs/aws-iot.md](../docs/aws-iot.md#the-fleet-board-types-groups-and-staged-rollouts)). The Fleet page is gone since
+2.28.0: board types and groups are on **Devices**, and staged rollouts, Update everything and Roll back to last good on
+**Deployments** (`#/fleet` leads there).
 
 - **Compatibility.** A release shows what its image is built for, "For nRF7002 DK · layout 1": the board type and the
   flash layout, read from its signed TLVs (`0xA1`, `0xA2`), which the build sets from `CONFIG_APP_BOARD_TYPE` and
   `CONFIG_APP_IMAGE_LAYOUT`. An image without them is for the `nrf7002dk`, layout 1. One version is one image:
-  versions are one sequence for all types, so a build for another type takes the next number. Provision a board
-  without Wi-Fi with `tools/provision_device.py --board nrf5340dk` so that its thing says what it is; a board on
-  1.13.0 or later says its type and layout itself. A board's page has its Compatibility; the New deployment dialog
+  versions are one sequence for all types, so a build for another type takes the next number. A board on 1.13.0
+  or later says its type and layout itself. A board's page has its Compatibility; the New deployment dialog
   only offers a release to the boards of its type and layout, and the API refuses any other
-  (`incompatible_board`, `incompatible_layout`). The Devices page marks a board without Wi-Fi as "Bluetooth only",
-  with the version a phone last saw on it, and the Overview counts it apart from boards that never connected.
-- **Groups.** Release managers make, rename, change and delete them on the Fleet page or the Devices page. A board
+  (`incompatible_board`, `incompatible_layout`). An image for a type this console does not know is refused at
+  upload (`unknown_board`).
+- **Groups.** Release managers make, rename, change and delete them on the Devices page (the Fleet page is gone since 2.28.0). A board
   can be in several. Every board is also in the group of its type.
 - **Staged rollouts.** A deployment of more than one board from the website, a rollout to a group (its "Roll out"
   button), and each type of "Update everything" start with a canary, one board unless you ask for more. Its page
   (`#/rollouts/<id>`) shows the canary, then the waves once the canary has confirmed, what was left out and why, and
-  why it stopped. The waves are started by `RolloutTickFn` within a minute of the canary's confirmation; a
-  deployment to one board, and every deployment from the API (`POST /api/deployments`), is one job as before.
+  why it stopped. The waves are started by `RolloutTickFn` within a minute of the canary's confirmation. From 2.30.1 a
+  deployment from the API (`POST /api/deployments`) to two or more boards gets a canary too, and every canary has a time
+  limit (`canaryMinutes`, 3 to 30, default 6) after which the rest is halted unless it is visibly still downloading or
+  restarting ([docs/fleet.md](../docs/fleet.md)). A deployment to one board is one job as before.
 - **Update everything** reviews, by type, the newest release, the boards it goes to and the ones it leaves out, and
   starts one staged rollout per type.
-- **Roll back to last good** (on a group and on the Fleet page) is the one way back: each board goes to its last good
+- **Roll back to last good** (on a group on Devices, and on the Deployments page) is the one way back: each board goes to its last good
   version, as a rebuild of the old source under a newer version (a release whose note begins `Rebuild of <version>`),
   with the health gate on. The group "Roll back" of the release before the newest was removed in 2.19.1.
 - **A release's note.** "Edit note" on any release, revoked ones too. Scripts set it with an API token:
   `curl -X PUT -H "Authorization: Bearer $CRANIUM_TOKEN" -H 'content-type: application/json'
   -d '{"notes":"…"}' "$CONSOLE/api/t/firmware/1.11.3%2B0/notes"`.
 
-Limits: at most 50 groups of up to 100 boards each; a rollout takes at most 100 boards and a canary at most 5;
+Limits: at most 50 groups of up to 100 boards each; a rollout takes at most 100 boards and a canary at most 5, with 3 to
+30 minutes to confirm (default 6);
 the first wave is 1 to 50 boards a minute; the abort threshold is 1 to 100% (default 20%); 60 sightings a minute
 per person. The function that moves rollouts on logs to `/aws/lambda/<stack>-rollouts`.
 
@@ -626,9 +654,9 @@ The rest of [docs/fleet.md](../docs/fleet.md); how the console does it is in
 - **Map.** The **Map** page shows every board where the Wi-Fi it hears puts it, from firmware 1.13.0: a marker in
   the colour of its state, a shaded circle for how sure the position is, and a popup with its name, thing,
   firmware, whether it is online, when it was placed and how closely. Beside it, the same boards as a list, and the
-  boards that are not on the map with why (Bluetooth only, no scan yet, too few access points, AWS could not place
-  it). A board's page has a small map of its last 20 positions. The map's tiles come from OpenStreetMap: opening it
-  fetches them from `tile.openstreetmap.org`, which learns the viewer's address and roughly where the boards are.
+  boards that are not on the map with why (no scan yet, too few access points, AWS could not place it). A board's
+  page has a small map of its last 20 positions. The map's tiles come from OpenStreetMap: opening it fetches them
+  from `tile.openstreetmap.org`, which learns the viewer's address and roughly where the boards are.
   Positions cost US$1.00 per 1,000 (the first 1,000 free in an account's first year); a board makes a few a day.
 - **Identify** (a button on every board's row and page) makes the board blink LED1 and LED2 for 15 s; **Report now**
   (the menu on its page) makes it send its heartbeat, diagnostics and a Wi-Fi scan at once. Release managers only,
@@ -669,8 +697,8 @@ console as admin mode at `/admin`; `--scenario customers` gives it customers and
 While a scenario is built the boards that are on report every minute, and every report and
 connection goes through the recorder's own code, so the Events and Diagnostics pages have a
 history. `--scenario fleet` has two days of three boards with an event of every kind and a
-board on firmware 1.10.0 with its diagnostics, and for the Fleet page two nRF5340 DKs that a phone has seen, a
-release of each type, two groups and a staged rollout whose wave waits for a board that is offline. Its images
+board on firmware 1.10.0 with its diagnostics, and for Devices and Deployments a release with its board type, two
+groups and a staged rollout whose wave waits for a board that is offline. Its images
 are built for the run and signed with a key the preview makes (`api/test/images.mjs`), so in that scenario a
 fixture image is refused as signed with another key. The preview runs the rollouts' schedule every minute.
 The same scenario puts boards on the Map page: the boards on 1.13.0 send scans of made-up access points of a campus

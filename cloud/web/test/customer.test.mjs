@@ -299,7 +299,16 @@ test("the site serves the console's own core.js, views.js and app.css, byte for 
 
 test('the page has no inline script, style or handler, and refers only to its own files', () => {
   assert.doesNotMatch(page, /<style[\s>]|\sstyle\s*=|\son[a-z]+\s*=|javascript:/i);
-  for (const match of page.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
+  // Browsers also end a script at '</script >' or '</script foo>', but not at '</scriptx>':
+  // after '</script' the end tag needs HTML whitespace (tab, LF, FF, CR, space), '/' or '>'.
+  const scriptElements = /<script\b([^>]*)>([\s\S]*?)<\/script(?:[\t\n\f\r /][^>]*)?>/gi;
+  assert.deepEqual(
+    [...'<script>a()</script ><script>b()</script foo><script>c()</scriptx>d()</script/>'.matchAll(scriptElements)].map(
+      (match) => match[2]
+    ),
+    ['a()', 'b()', 'c()</scriptx>d()']
+  );
+  for (const match of page.matchAll(scriptElements)) {
     assert.match(match[1], /\ssrc="/);
     assert.equal(match[2].trim(), '');
   }
@@ -651,6 +660,22 @@ test("a board's health is read with care, said in plain words in the reader's ti
       .every((day) => day.unexpected === 0),
     true
   );
+});
+
+test("the week's restarts in plain words, under the strip that draws them (#122)", () => {
+  const restarts = (...kinds) => ({
+    restarts7d: kinds.map((unexpected) => ({ at: '2026-11-03T09:00:00.000Z', unexpected })),
+  });
+  assert.equal(site.restartSummary(null), 'No restarts this week');
+  assert.equal(site.restartSummary(restarts()), 'No restarts this week');
+  assert.equal(site.restartSummary(restarts(false)), '1 restart this week, expected');
+  assert.equal(site.restartSummary(restarts(true)), '1 restart this week, unexpected');
+  assert.equal(site.restartSummary(restarts(false, false)), '2 restarts this week, all expected');
+  assert.equal(site.restartSummary(restarts(true, true)), '2 restarts this week, all unexpected');
+  assert.equal(site.restartSummary(BOARD.health), '3 restarts this week: 2 unexpected');
+  // A boot loop: the list stops at 50 (health.mjs LISTED), the count of unexpected restarts does not.
+  const looping = { ...restarts(...Array.from({ length: 50 }, () => true)), unexpectedRestarts7d: 120 };
+  assert.equal(site.restartSummary(looping), '120 restarts this week, all unexpected');
 });
 
 test('what a board is doing, in plain words, for every state and every result', () => {
@@ -1419,7 +1444,8 @@ test('a customer signs in, lands on the page they asked for, and sees their boar
   assert.match(tab.text(), /Copper Light → Low Tide Radio/);
   click(all(tab.app, 'button').find((button) => textOf(button) === 'My journal'));
   await until(() => /Your journal is empty\./.test(tab.text()), 'the empty journal');
-  assert.match(tab.text(), /Not built yet/);
+  assert.match(tab.text(), /Your board: Needs firmware 1\.20\.1/);
+  assert.doesNotMatch(tab.text(), /not built/i);
   assert.match(tab.text(), /Nothing here is made up in the meantime\./);
   // No admin mode for a customer.
   assert.equal(
@@ -1437,6 +1463,26 @@ test('the overview: figures, the boards and what they did; the account page labe
   // Each board on the overview says how its week went, with its strip.
   assert.match(tab.text(), /Restarted unexpectedly twice this week/);
   assert.equal(all(tab.app, 'span.cs-week').length, 1);
+  // The boards come before the mixes (#122): the page's title greets, the boards' part is first, the mixes' after.
+  assert.equal(textOf(tab.document.getElementById('page-title')), 'Hello, Ada.');
+  const parts = descendants(tab.app)
+    .map((el) => el.getAttribute?.('class'))
+    .filter((name) => name === 'cs-boards-part' || name === 'cs-mixes-part');
+  assert.deepEqual(parts, ['cs-boards-part', 'cs-mixes-part']);
+  assert.ok(tab.text().indexOf('Your boards') < tab.text().indexOf('Find your next great mix.'));
+  // Each board's health in words: the sentence, then what its strip draws.
+  assert.match(tab.text(), /Restarted unexpectedly twice this week.*3 restarts this week: 2 unexpected/);
+  // The label first, the board's own name second.
+  const row = one(tab.app, 'li.cs-board');
+  const name = textOf(one(row, 'span.cs-board-name'));
+  assert.ok(textOf(row).indexOf(name) < textOf(row).indexOf(BOARD.boardName ?? name));
+  // The tab bar of a phone: the boards first, then the mixes.
+  assert.deepEqual(
+    all(tab.app, 'a')
+      .filter((link) => link.getAttribute('class') === 'cs-tab')
+      .map((link) => link.getAttribute('href')),
+    ['#/overview', '#/devices', '#/mixes/sessions', '#/mixes/transitions', '#/mixes/library']
+  );
   tab.go('#/account');
   await until(() => tab.document.getElementById('current-password') !== null, 'the account page');
   for (const el of descendants(tab.app).filter(
@@ -1547,7 +1593,7 @@ test('an admin signs in on the one form with password and code, lands in admin m
   // Every link of the side panel (and of the tab bar of a small screen) opens its own page for an admin, who has no
   // boards of their own: not the overview, which Devices and Account once fell back to.
   const titles = new Map([
-    ['overview', 'Find your next great mix.'],
+    ['overview', 'Welcome back.'],
     ['devices', 'Boards, for admins'],
     ...MIX_TITLES,
     ['account', 'Your account'],
@@ -1572,7 +1618,7 @@ const MIX_TITLES = [
   ['mixes/listening', 'Your week on the decks.'],
   ['mixes/moments', 'Keep the good ones.'],
 ];
-const TAB_BAR = ['overview', 'mixes/sessions', 'mixes/transitions', 'mixes/library', 'devices'];
+const TAB_BAR = ['overview', 'devices', 'mixes/sessions', 'mixes/transitions', 'mixes/library'];
 
 /** Click each link of the sections, as the browser follows an anchor, and check the page that opens. */
 async function openEverySection(tab, titles) {
@@ -1603,7 +1649,7 @@ test('a customer opens every section of the side panel and the tab bar, and each
   await signInAsCustomer(tab);
   await until(() => all(tab.app, 'div.cs-tiles').length === 2, 'the overview');
   const titles = new Map([
-    ['overview', 'Find your next great mix.'],
+    ['overview', 'Hello, Ada.'],
     ['devices', 'Your boards'],
     ...MIX_TITLES,
     ['account', 'Your account'],
@@ -2090,6 +2136,20 @@ test('on a narrow phone the top bar fits: Connect device is its icon, and keeps 
   assert.match(narrow, /\.btn\.cs-connect \{[^}]*width: 34px/);
   // After the 560 px block, whose padding would otherwise win.
   assert.ok(css.indexOf('.cs-connect-label {') > css.lastIndexOf('@media (max-width: 560px)'));
+});
+
+test('Connect device says the tracks from the Pi are built and need firmware 1.20.1 (Plays, console 2.29.0)', async (t) => {
+  const tab = await openSite(t);
+  await signInAsCustomer(tab);
+  await until(() => /Hello, Ada\./.test(tab.text()), 'the overview');
+  click(one(tab.app, 'button.cs-connect'));
+  await until(() => /A little more connected\./.test(tab.text()), 'the dialog');
+  const box = one(tab.app, 'dialog.cs-dialog');
+  const words = textOf(box);
+  assert.match(words, /Needs firmware 1\.20\.1: the Raspberry Pi records the tracks Mixxx plays/);
+  assert.match(words, /That needs firmware 1\.20\.1 on your board\./);
+  assert.match(words, /Only what you played is kept/);
+  assert.doesNotMatch(words, /not built|when it is built|would send/i);
 });
 
 test("on a 320 px phone the Overview's last set stays inside the page: its track table scrolls in its panel", () => {

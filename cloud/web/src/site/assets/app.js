@@ -64,6 +64,8 @@ import {
   uploadInHand,
   versionOfDeployment,
 } from './core.js';
+// Raspberry Pi images (console 2.30.0): the package's header, read before it is sent; boards that take one.
+import { PI_HEADER_SIZE, piUnderWay, readPiHeader, takesPiImage } from './core.js';
 import {
   accountView,
   activityView,
@@ -79,6 +81,8 @@ import {
   navView,
   notesDialog,
   goldenDialog,
+  piCancelDialog,
+  piDeployDialog,
   overviewView,
   render,
   revokeDialog,
@@ -99,6 +103,8 @@ import { COMMAND_ANSWER_MS, IDENTIFY_SECONDS, commandAnswer } from './core.js';
 // refreshed when nothing is being installed, so that they do not go stale. Deployments
 // are not: they follow pollInterval() alone.
 const IDLE_REFRESH_MS = 30000;
+// The Firmware page while a Pi deployment is under way: a board reports its progress every 30 s.
+const PI_ACTIVE_REFRESH_MS = 15000;
 const REDRAW_MS = 15000;
 // Pressing twice on what opens a dialog is one wish. The second press lands on the backdrop.
 const DOUBLE_CLICK_MS = 350;
@@ -153,6 +159,18 @@ const state = {
   deviceDetails: new Map(),
   deploymentDetails: new Map(),
   upload: { stage: 'idle', over: false },
+  // Raspberry Pi images (console 2.30.0): GET /api/pi-images, and the package being sent from this tab.
+  pi: resource(),
+  piUpload: {
+    stage: 'idle',
+    file: null,
+    header: null,
+    headerBytes: null,
+    notes: '',
+    sent: 0,
+    error: null,
+    image: null,
+  },
   // The map, commands and alerts (docs/fleet.md): each board's last positions, by thing; the last
   // command sent to each board from this tab and what became of it; the caller's own e-mail alerts.
   positions: new Map(),
@@ -270,6 +288,7 @@ function paint() {
   // `memfault` is memfault-page.js once it is here: a board's reboots, events and issues in Memfault.
   // `labels` is labels.js once a board's page has asked for its QR code and label.
   // `compare` is compare.js once it is here: a board's version timeline, and the Compare page.
+  // `plays` is plays.js once it is here: what a board played, from its Raspberry Pi.
   const ctx = {
     state,
     actions,
@@ -277,6 +296,7 @@ function paint() {
     memfault: memfaultScript,
     labels: labelsScript,
     compare: compareScript,
+    plays: playsScript,
   };
   nav.hidden = false;
   account.hidden = false;
@@ -588,6 +608,8 @@ const pages = {
         memfaultReady().then((script) => script?.refreshBoard(thing, full)),
         // Every version it ran (compare.js): read a minute apart at most.
         compareReady().then((script) => script?.refreshTimeline(thing, full)),
+        // What it played, from its Pi (plays.js): read a minute apart at most.
+        playsReady().then((script) => script?.refreshPlays(thing, full)),
       ]);
       // The board's own page says its last update: when that is not the list's newest, the list is behind.
       const last = state.deviceDetails.get(thing)?.value?.lastUpdate ?? null;
@@ -609,15 +631,18 @@ const pages = {
     title: 'Firmware',
     view: firmwareView,
     resources: () => [state.firmware],
-    refresh: () =>
+    refresh: (full) =>
       Promise.all([
         load(state.firmware, api.firmware),
         // Whether the release that was just uploaded has been deployed since.
         state.upload.stage === 'done' ? load(state.deployments, api.deployments) : null,
+        // The Raspberry Pi images and their deployments, and which boards report a Pi (console 2.30.0).
+        load(state.pi, api.piImages),
+        full || state.devices.loadedAt === 0 ? load(state.devices, api.devices) : null,
       ]),
-    interval: () => IDLE_REFRESH_MS,
+    interval: () => ((state.pi.value?.deployments ?? []).some(piUnderWay) ? PI_ACTIVE_REFRESH_MS : IDLE_REFRESH_MS),
     // A release that changes under an open dialog or a file in hand can wait for a moment.
-    holdStill: () => dialogOpen() || uploadInHand(state.upload.stage),
+    holdStill: () => dialogOpen() || uploadInHand(state.upload.stage) || PI_SENDING.has(state.piUpload.stage),
   },
   deployments: {
     title: 'Deployments',
@@ -841,6 +866,53 @@ const pages = {
       draw();
     },
     interval: () => (memfaultScript ? memfaultScript.MEMFAULT_REFRESH_MS : 0),
+  },
+  // Our own issues (issues-page.js, docs/own-observability.md): the boards' crashes grouped by signature,
+  // and one issue's boards and timeline. Under Memfault in the sections.
+  issues: {
+    title: 'Issues',
+    view: (ctx) =>
+      issuesScript ? issuesScript.issuesView(ctx) : scriptPending(ctx, 'issues', 'Issues', { tabs: false }),
+    resources: () => issuesScript?.issuesResources(state) ?? [],
+    async refresh() {
+      if (await issuesReady()) await issuesScript.refreshIssues();
+      draw();
+    },
+    interval: () => (issuesScript ? issuesScript.ISSUES_REFRESH_MS : 0),
+  },
+  'own-issue': {
+    title: () => 'Issue',
+    view: (ctx) =>
+      issuesScript ? issuesScript.ownIssueView(ctx) : scriptPending(ctx, 'issues', 'Issue', { tabs: false }),
+    resources: () => issuesScript?.ownIssueResources(state) ?? [],
+    async refresh() {
+      if (await issuesReady()) await issuesScript.refreshOwnIssue();
+      draw();
+    },
+    interval: () => (issuesScript ? issuesScript.ISSUES_REFRESH_MS : 0),
+  },
+  // Our own vitals (vitals-page.js, docs/own-observability.md stage 2): the fleet's over time, and one board's.
+  vitals: {
+    title: 'Vitals',
+    view: (ctx) =>
+      vitalsScript ? vitalsScript.vitalsView(ctx) : scriptPending(ctx, 'vitals', 'Vitals', { tabs: false }),
+    resources: () => vitalsScript?.vitalsResources(state) ?? [],
+    async refresh() {
+      if (await vitalsReady()) await vitalsScript.refreshVitals();
+      draw();
+    },
+    interval: () => (vitalsScript ? vitalsScript.VITALS_REFRESH_MS : 0),
+  },
+  'board-vitals': {
+    title: () => 'Vitals',
+    view: (ctx) =>
+      vitalsScript ? vitalsScript.boardVitalsView(ctx) : scriptPending(ctx, 'vitals', 'Vitals', { tabs: false }),
+    resources: () => vitalsScript?.boardVitalsResources(state) ?? [],
+    async refresh() {
+      if (await vitalsReady()) await vitalsScript.refreshBoardVitals();
+      draw();
+    },
+    interval: () => (vitalsScript ? vitalsScript.VITALS_REFRESH_MS : 0),
   },
   // The weekly fleet report (reports.js, docs/reports.md): the weeks, and a week's printable page.
   reports: {
@@ -1184,8 +1256,11 @@ let customersScript = null;
 let teamScript = null;
 let dbScript = null;
 let memfaultScript = null;
+let issuesScript = null;
+let vitalsScript = null;
 let labelsScript = null;
 let compareScript = null;
+let playsScript = null;
 let reportsScript = null;
 
 /** reports.js, fetched once, when the Reports page or a week's report is first opened. */
@@ -1215,6 +1290,15 @@ async function compareReady() {
     compareScript?.connect({ state, api, load, draw, now: () => clock.now(), memfault: memfaultReady });
   }
   return compareScript;
+}
+
+/** plays.js, fetched once, when a board's page is first opened. */
+async function playsReady() {
+  if (!playsScript) {
+    playsScript = await pageScript(() => import('./plays.js'));
+    playsScript?.connect({ state, api, load, now: () => clock.now() });
+  }
+  return playsScript;
 }
 
 /** A board ticked or unticked on the Devices page. */
@@ -1316,6 +1400,24 @@ async function memfaultReady() {
     memfaultScript?.connect({ state, api, load, draw, now: () => clock.now() });
   }
   return memfaultScript;
+}
+
+/** issues-page.js, fetched once, when the Issues page or an issue is first opened. */
+async function issuesReady() {
+  if (!issuesScript) {
+    issuesScript = await pageScript(() => import('./issues-page.js'));
+    issuesScript?.connect({ state, api, load, draw, now: () => clock.now() });
+  }
+  return issuesScript;
+}
+
+/** vitals-page.js, fetched once, when the Vitals page or a board's vitals are first opened. */
+async function vitalsReady() {
+  if (!vitalsScript) {
+    vitalsScript = await pageScript(() => import('./vitals-page.js'));
+    vitalsScript?.connect({ state, api, load, draw, now: () => clock.now() });
+  }
+  return vitalsScript;
 }
 
 /** The script of Events and Diagnostics, fetched once and handed what it needs to load and draw. */
@@ -1972,7 +2074,7 @@ function openDeploy(version) {
     error: null,
     // The release that was asked for and has been revoked since.
     gone: null,
-    // Each board's type, from the fleet (fleet.js): thing -> { type, bluetoothOnly }. Null until
+    // Each board's type, from the fleet (fleet.js): thing -> { type, layout }. Null until
     // known, and then the dialog offers a release only to the boards of its type.
     types: null,
     // A staged rollout, for more than one board: how many boards go first, in how many stages the
@@ -1981,6 +2083,8 @@ function openDeploy(version) {
     stages: 1,
     soakMinutes: 0,
     abortPercent: 20,
+    // The canary's time limit (console 2.30.1): 6 minutes unless the person changes it.
+    canaryMinutes: 6,
     // The health gate (docs/fleet.md): on, for 10 minutes, unless the person changes it.
     healthGate: true,
     gateMinutes: 10,
@@ -1995,6 +2099,9 @@ function openDeploy(version) {
     }),
     setCanary: change((value) => {
       model.canary = value;
+    }),
+    setCanaryMinutes: change((value) => {
+      model.canaryMinutes = value;
     }),
     setStages: change((value) => {
       model.stages = value;
@@ -2097,6 +2204,7 @@ function openDeploy(version) {
                   things,
                   note: singleLine(model.note),
                   canary: model.canary,
+                  canaryMinutes: model.canaryMinutes,
                   stages: model.stages,
                   soakMinutes: model.soakMinutes,
                   abortPercent: model.abortPercent,
@@ -2117,6 +2225,7 @@ function openDeploy(version) {
               things: [...model.things].sort(),
               note: singleLine(model.note),
               canary: model.canary,
+              canaryMinutes: model.canaryMinutes,
               stages: model.stages,
               soakMinutes: model.soakMinutes,
               abortPercent: model.abortPercent,
@@ -2147,6 +2256,14 @@ function openDeploy(version) {
         }
         keep(state.deploymentDetails, deployment.id, deployment);
         self.close(true);
+        // More than one board (console 2.30.1): the server sent it to one canary first, as a staged rollout.
+        if (deployment.rollout) {
+          notify(
+            `Deployment of ${deployment.version ?? model.version} started: one board first, the rest once it has confirmed.`
+          );
+          location.hash = routeHash({ view: 'rollout', id: deployment.rollout });
+          return;
+        }
         notify(`Deployment of ${deployment.version ?? model.version} started.`);
         location.hash = routeHash({ view: 'deployment', id: deployment.id });
       }),
@@ -2374,6 +2491,188 @@ function openGolden(release) {
       }),
   };
   self = openDialog(() => goldenDialog(model, { state, actions }));
+}
+
+// Raspberry Pi images (console 2.30.0, docs/pi-delta-update.md): a package goes from this tab straight to S3, with
+// a URL the console gives only once its header's signature holds; then the console checks what arrived.
+
+const PI_SENDING = new Set(['reading', 'describing', 'sending', 'verifying']);
+
+function piFileProblem(message) {
+  return new ApiError(400, 'bad_file', message);
+}
+
+async function choosePiFile(file) {
+  const upload = state.piUpload;
+  if (!state.me.canWrite || PI_SENDING.has(upload.stage)) return;
+  Object.assign(upload, {
+    stage: 'idle',
+    file: null,
+    header: null,
+    headerBytes: null,
+    error: null,
+    image: null,
+    sent: 0,
+  });
+  if (!file) {
+    draw();
+    return;
+  }
+  upload.stage = 'reading';
+  draw();
+  try {
+    const bytes = new Uint8Array(await file.slice(0, PI_HEADER_SIZE).arrayBuffer());
+    let header;
+    try {
+      header = readPiHeader(bytes);
+    } catch (error) {
+      throw piFileProblem(error.message);
+    }
+    if (header.packageSize !== file.size) {
+      throw piFileProblem(
+        `This file is ${file.size} bytes, and its header says the package is ${header.packageSize}. Choose the whole .cpd file.`
+      );
+    }
+    const most = state.pi.value?.maxPackageSize ?? null;
+    if (most !== null && file.size > most) {
+      throw piFileProblem(`This package is larger than one upload takes (${most} bytes).`);
+    }
+    Object.assign(upload, { stage: 'idle', file, header, headerBytes: bytes });
+  } catch (error) {
+    Object.assign(upload, { stage: 'failed', error: asProblem(error) });
+  }
+  draw();
+}
+
+function setPiNotes(text) {
+  state.piUpload.notes = String(text ?? '').slice(0, 500);
+}
+
+async function uploadPi() {
+  const upload = state.piUpload;
+  if (!state.me.canWrite || !upload.file || !upload.header || PI_SENDING.has(upload.stage)) return;
+  upload.error = null;
+  upload.image = null;
+  try {
+    upload.stage = 'describing';
+    draw();
+    const described = await api.describePiImage({ header: upload.headerBytes, notes: upload.notes.trim() });
+    upload.stage = 'sending';
+    upload.sent = 0;
+    draw();
+    let shown = 0;
+    await api.sendPiPackage(described.upload, upload.file, (sent) => {
+      upload.sent = sent;
+      // Drawn once a percent, not on every event.
+      if (Math.floor(sent * 100) !== shown) {
+        shown = Math.floor(sent * 100);
+        draw();
+      }
+    });
+    upload.stage = 'verifying';
+    draw();
+    upload.image = await api.verifyPiImage(upload.header.version);
+    upload.stage = 'done';
+    notify(`The Pi image ${upload.header.version} is checked and can be deployed.`);
+  } catch (error) {
+    upload.stage = 'failed';
+    upload.error = asProblem(error);
+  }
+  await load(state.pi, api.piImages);
+}
+
+function openPiDeploy(image) {
+  if (!state.me.canWrite || dialogOpen() || !image) return;
+  let self = null;
+  const boards = () => (state.devices.value?.devices ?? []).filter((device) => device.pi);
+  const model = {
+    image,
+    get boards() {
+      return boards();
+    },
+    // Every board that can take it, ticked; from the first change by hand on, the choice is the user's.
+    chosen: new Set(
+      boards()
+        .filter(takesPiImage)
+        .map((device) => device.thing)
+    ),
+    estimates: null,
+    estimateError: null,
+    note: '',
+    sending: false,
+    error: null,
+    close: () => self.close(),
+    signIn: beginSignIn,
+    toggle(thing) {
+      if (model.chosen.has(thing)) model.chosen.delete(thing);
+      else model.chosen.add(thing);
+      model.error = null;
+      self.redraw();
+    },
+    setNote(text) {
+      model.note = String(text ?? '').slice(0, 200);
+      self.redraw();
+    },
+    submit: () =>
+      submitFrom(self, model, async () => {
+        const things = model.boards
+          .filter((device) => model.chosen.has(device.thing) && takesPiImage(device))
+          .map((device) => device.thing);
+        await api.deployPiImage({ version: image.version, things, note: model.note.trim() });
+        self.close(true);
+        notify(
+          `The Pi image ${image.version} goes to ${things.length === 1 ? '1 board' : `${things.length} boards`}. ` +
+            'Each one’s progress is under Pi deployments.'
+        );
+        await load(state.pi, api.piImages);
+      }),
+  };
+  self = openDialog(() => piDeployDialog(model));
+  if (state.devices.loadedAt === 0) {
+    load(state.devices, api.devices).then(() => {
+      for (const device of boards().filter(takesPiImage)) model.chosen.add(device.thing);
+      if (self.isOpen()) self.redraw();
+    });
+  }
+  api.piEstimate(image.version).then(
+    (estimates) => {
+      model.estimates = new Map(estimates.map((estimate) => [estimate.thing, estimate]));
+      if (self.isOpen()) self.redraw();
+    },
+    (error) => {
+      model.estimateError = asProblem(error);
+      if (self.isOpen()) self.redraw();
+    }
+  );
+}
+
+function openPiCancel(deployment) {
+  if (!state.me.canWrite || dialogOpen() || !deployment) return;
+  let self = null;
+  const model = {
+    deployment,
+    force: false,
+    sending: false,
+    error: null,
+    close: () => self.close(),
+    signIn: beginSignIn,
+    setForce(force) {
+      model.force = force;
+      self.redraw();
+    },
+    submit: (force) =>
+      submitFrom(self, model, async () => {
+        await api.cancelPiDeployment(deployment.id, force);
+        self.close(true);
+        notify(
+          force
+            ? 'The Pi deployment is cancelled; boards at work stop at their next piece and keep what they wrote.'
+            : 'The Pi deployment is cancelled; boards at work carry on.'
+        );
+        await load(state.pi, api.piImages);
+      }),
+  };
+  self = openDialog(() => piCancelDialog(model));
 }
 
 // API tokens. A new token is shown once, in the dialog that made it, and is gone with
@@ -2748,6 +3047,13 @@ const actions = {
   },
   openNotes,
   openGolden,
+  // Raspberry Pi images (console 2.30.0).
+  choosePiFile,
+  setPiNotes,
+  uploadPi,
+  openPiDeploy,
+  openPiCancel,
+  signIn: beginSignIn,
   redraw: draw,
   signOut: () => auth.signOut(),
   toggleMore: () => showMore(!state.moreOpen),
@@ -3013,6 +3319,8 @@ async function boot() {
       platform: appBridge.platform ?? null,
       device: bridgeScript.deviceName(appBridge.platform),
       example: appConfig?.example === true,
+      // Pi package uploads go only to the exact firmware bucket named by the app's policy.
+      piUpload: Boolean(appConfig?.piUploadOrigin),
     };
     // Five minutes in the background with Face ID or a fingerprint on: the app locked the sign-in again.
     appBridge.on('auth.locked', ({ pool }) => {

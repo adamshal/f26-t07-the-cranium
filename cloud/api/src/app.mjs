@@ -92,9 +92,12 @@ import { createDeploymentHandlers } from './handlers/deployments.mjs';
 import { createDeviceHandlers } from './handlers/devices.mjs';
 import { createEventHandlers } from './handlers/events.mjs';
 import { UPLOAD_BODY_LIMIT, createFirmwareHandlers } from './handlers/firmware.mjs';
+import { createPiImageHandlers } from './handlers/pi-images.mjs';
 import { createGoldenHandlers } from './handlers/golden.mjs';
 import { createFleetHandlers } from './handlers/fleet.mjs';
 import { createGroupHandlers } from './handlers/groups.mjs';
+import { createIssueHandlers } from './handlers/issues.mjs';
+import { createVitalsHandlers } from './handlers/vitals.mjs';
 import { createLocationHandlers } from './handlers/location.mjs';
 import { createMemfaultHandlers } from './handlers/memfault.mjs';
 import { createMeHandlers } from './handlers/me.mjs';
@@ -108,6 +111,7 @@ import { createSerialHandlers } from './handlers/serial.mjs';
 import { createSidestoreHandlers } from './handlers/sidestore.mjs';
 import { createTeamHandlers } from './handlers/team.mjs';
 import { createTimelineHandlers } from './handlers/timeline.mjs';
+import { createPlaysHandlers } from './handlers/plays.mjs';
 import { createTokenHandlers } from './handlers/tokens.mjs';
 import { createUpdateHandlers } from './handlers/updates.mjs';
 import {
@@ -299,6 +303,9 @@ function guarded(aws, requests) {
  * @param {object} [options.versions]  what versions.json says (lib/versions.mjs parseBundledVersions);
  *                                  left out, the file beside the code, as deployed
  * @param {object} [options.pacing]  options of lib/iot-pace.mjs pace (a clock and sleep for tests)
+ * @param {boolean} [options.stagedDeployments]  true (the default, from console 2.30.1): a deployment to
+ *                                  more than one board goes to a canary first (handlers/rollouts.mjs
+ *                                  deployBoards); false makes it one job, for the tests of that job layer
  * @returns {(event: object, invocation?: object) => Promise<object>} the Lambda handler
  */
 export function createApp({
@@ -310,6 +317,7 @@ export function createApp({
   timers = { set: setTimeout, clear: clearTimeout },
   versions,
   pacing = {},
+  stagedDeployments = true,
 }) {
   if (aws === undefined || aws === null) throw new TypeError('createApp needs an AWS adapter');
   if (config === undefined || config === null) throw new TypeError('createApp needs a configuration');
@@ -332,18 +340,32 @@ export function createApp({
   let updates = null;
   let memfault = null;
   const fleet = createFleetHandlers(context, { devices, updates: () => updates, memfault: () => memfault });
-  const deployments = createDeploymentHandlers(context, { devices, fleet });
+  // A deployment to more than one board is a staged rollout (console 2.30.1): those handlers come below.
+  let rollouts = null;
+  const deployments = createDeploymentHandlers(context, {
+    devices,
+    fleet,
+    staged: () => (stagedDeployments ? rollouts : null),
+  });
   // The update history (handlers/updates.mjs): every update of every board, deployments and the
   // updates the boards reported themselves, over Bluetooth or by USB.
   updates = createUpdateHandlers(context, { devices, deployments });
   const events = createEventHandlers(context, { devices });
   // Each board's version timeline (handlers/timeline.mjs), made from the update history.
   const timeline = createTimelineHandlers(context, { devices, updates });
+  // What each board played, from its Pi (handlers/plays.mjs, firmware 1.20.1).
+  const plays = createPlaysHandlers(context, { devices });
+  // Our own issues (handlers/issues.mjs): the boards' crashes, faults and stuck restarts, grouped by signature.
+  const issues = createIssueHandlers(context, { devices });
+  // Our own vitals (handlers/vitals.mjs): connected time, restarts and drops over time, for the fleet and a board.
+  const vitals = createVitalsHandlers(context, { fleet });
   const firmware = createFirmwareHandlers(context, { deployments, fleet });
   // Golden image promotion (console 2.27.7, firmware 1.19.3): a release's signed record, and its jobs.
   const golden = createGoldenHandlers(context, { devices, fleet });
+  // Raspberry Pi images updated by blocks through the board (console 2.30.0, firmware 1.20.0 built with --pi).
+  const piImages = createPiImageHandlers(context, { devices, deployments });
   const groups = createGroupHandlers(context, { devices, fleet });
-  const rollouts = createRolloutHandlers(context, { devices, deployments, fleet, audit, updates: () => updates });
+  rollouts = createRolloutHandlers(context, { devices, deployments, fleet, audit, updates: () => updates });
   // Starts asked for later (console 2.20.0): made, edited and cancelled here, started by the schedule (tick.mjs).
   const schedules = createScheduleHandlers(context, { deployments, rollouts, audit });
   const me = createMeHandlers(context);
@@ -356,7 +378,7 @@ export function createApp({
   const tokens = createTokenHandlers(context);
   // The map, commands and alerts (docs/fleet.md): positions on the boards, commands to them, e-mail alerts.
   const location = createLocationHandlers(context, { devices });
-  const commands = createCommandHandlers(context, { devices, fleet });
+  const commands = createCommandHandlers(context, { devices });
   const alerts = createAlertHandlers(context);
   // What Memfault knows of the boards, read from its REST API on the server (docs/memfault.md).
   memfault = createMemfaultHandlers(context, { devices });
@@ -424,10 +446,15 @@ export function createApp({
     // What the boards did, and a board's readings: written by the recorder (recorder.mjs).
     route('GET', '/api/devices/{thing}/samples', events.samples),
     route('GET', '/api/devices/{thing}/timeline', timeline.board),
+    route('GET', '/api/devices/{thing}/plays', plays.board),
     route('GET', '/api/devices/{thing}/memfault', memfault.board),
     route('GET', '/api/memfault/fleet', memfault.fleet),
     route('GET', '/api/memfault/issues', memfault.issues),
     route('GET', '/api/memfault/issues/{id}', memfault.issue),
+    route('GET', '/api/issues', issues.list),
+    route('GET', '/api/issues/{id}', issues.get),
+    route('GET', '/api/vitals', vitals.list),
+    route('GET', '/api/vitals/{thing}', vitals.get),
     route('GET', '/api/events', events.list),
     // What the boards printed on their serial consoles, from firmware 1.12.0 (lib/lines.mjs).
     route('GET', '/api/events/log', events.log),
@@ -470,6 +497,22 @@ export function createApp({
       { token: false, phone: false }
     ),
     route('GET', '/api/golden/promotions', golden.list),
+    // Raspberry Pi images (handlers/pi-images.mjs): the package goes from the browser straight to S3.
+    route('GET', '/api/pi-images', piImages.list),
+    route('POST', '/api/pi-images', piImages.upload, { action: 'firmware.pi_upload', maxBody: SMALL_BODY_LIMIT }),
+    route('POST', '/api/pi-images/{version}/verify', piImages.verify, {
+      action: 'firmware.pi_verify',
+      maxBody: SMALL_BODY_LIMIT,
+    }),
+    route('GET', '/api/pi-images/{version}/estimate', piImages.estimate),
+    route('POST', '/api/pi-images/{version}/deploy', piImages.deploy, {
+      action: 'deployment.pi_create',
+      maxBody: SMALL_BODY_LIMIT,
+    }),
+    route('POST', '/api/pi-deployments/{id}/cancel', piImages.cancel, {
+      action: 'deployment.pi_cancel',
+      maxBody: SMALL_BODY_LIMIT,
+    }),
     route(
       'POST',
       '/api/golden/promotions',
@@ -588,8 +631,8 @@ export function createApp({
       action: 'fleet.rollback_last_good',
       maxBody: SMALL_BODY_LIMIT,
     }),
-    // What a phone saw of a board over Bluetooth: how a board without Wi-Fi shows at all. Like the other
-    // calls of a person at a board, no fresh sign-in; at most 60 a minute, and one over that leaves no entry.
+    // What a phone saw of a board over Bluetooth. Like the other calls of a person at a board, no fresh
+    // sign-in; at most 60 a minute, and one over that leaves no entry.
     route(
       'POST',
       '/api/devices/{thing}/seen',

@@ -44,6 +44,7 @@ import {
   releaseLayout,
 } from '../lib/boards.mjs';
 import { change } from '../lib/audit.mjs';
+import { parseGoldenJobId } from '../lib/golden.mjs';
 import { ImageError, compareVersions, formatVersion, validateImage } from '../lib/mcuboot.mjs';
 import {
   MAX_NOTES,
@@ -210,10 +211,12 @@ function revokeIncomplete(version, steps, unconfirmed) {
     if (unconfirmed.length === 0) {
       open.push('its deployments could not be checked');
     } else {
+      // A golden image promotion is cancelled with the deployments; then they are jobs.
+      const kind = unconfirmed.some((id) => parseGoldenJobId(id) !== null) ? 'job' : 'deployment';
       const which =
         unconfirmed.length > 3
-          ? `${unconfirmed.length} deployments`
-          : `${unconfirmed.length === 1 ? 'deployment' : 'deployments'} ${unconfirmed.join(', ')}`;
+          ? `${unconfirmed.length} ${kind}s`
+          : `${unconfirmed.length === 1 ? kind : `${kind}s`} ${unconfirmed.join(', ')}`;
       open.push(`${which} could not be confirmed as stopped (a board may still be at work)`);
     }
   }
@@ -492,13 +495,22 @@ export function createFirmwareHandlers({ aws, config, now, log }, { deployments,
         failed('tag', error);
       }
 
-      // 3. The deployments: boards that have not installed it yet stop before they do.
+      // 3. The deployments: boards that have not installed it yet stop before they do. And its golden
+      // image promotions: a board that has not taken one yet never seals the revoked release as golden.
       let cancelled = [];
+      let promotions = [];
       let unconfirmed = [];
       try {
         const result = await deployments.cancelUnfinished(version.text, actor.sub);
         cancelled = result.cancelled;
+        promotions = result.promotions;
         unconfirmed = result.failed;
+        // Each is CANCELED on its own job, as the promotions list shows, and logged here. The answer keeps its
+        // shape, { release, cancelled }, and the activity log its details: the console's pages and apps read
+        // both exactly, and words for the promotions there would be a change of the pages.
+        if (promotions.length > 0) {
+          log({ level: 'info', event: 'revoke_promotions_cancelled', version: version.text, promotions });
+        }
         if (unconfirmed.length > 0) incomplete.push('cancel');
       } catch (error) {
         failed('cancel', error);
@@ -521,16 +533,19 @@ export function createFirmwareHandlers({ aws, config, now, log }, { deployments,
         entry.detail.incomplete = incomplete.join(' ');
         throw revokeIncomplete(version.text, incomplete, unconfirmed);
       }
-      if (!marked.ok && !enforced.ok) {
-        // Revoked before, and nothing was outstanding.
+      if (!marked.ok && !enforced.ok && cancelled.length === 0 && promotions.length === 0) {
+        // Revoked before, nothing was outstanding, and nothing was left to cancel.
         throw conflict('already_revoked', `Release ${version.text} is already revoked.`);
       }
-      // This request completed a revocation that an earlier one had begun.
-      if (!marked.ok) entry.detail.resumed = 'true';
+      // This request completed a revocation that an earlier one had begun. Or the earlier one is on record
+      // as complete, but its listing did not show a job yet (AWS does not promise that it shows one made a
+      // moment before): then this one cancelled it, and answers 200, not already_revoked, with the deployments
+      // in `cancelled` (#346). Not `resumed`: the revocation on record is the first one, complete.
+      if (!marked.ok && enforced.ok) entry.detail.resumed = 'true';
 
       let release = enforced.ok ? releaseFromItem(enforced.release) : null;
       if (release === null) {
-        // Another request recorded the completion at the same moment: read what it wrote.
+        // Another request recorded the completion, at the same moment or before: read what it wrote.
         try {
           release = await findRelease(version);
         } catch (error) {
@@ -542,7 +557,11 @@ export function createFirmwareHandlers({ aws, config, now, log }, { deployments,
           });
         }
       }
-      release ??= { ...existing, status: 'revoked', revoked: { ...(existing.revoked ?? revoked), enforcedAt } };
+      release ??= {
+        ...existing,
+        status: 'revoked',
+        revoked: { ...(existing.revoked ?? revoked), enforcedAt: existing.revoked?.enforcedAt ?? enforcedAt },
+      };
       return { body: { release, cancelled } };
     },
   };

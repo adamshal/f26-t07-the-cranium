@@ -30,7 +30,7 @@ with an expiry, haptics, the share sheet, opening SideStore) the app does for it
 | | Updates without a reinstall | Needs a new app |
 | --- | --- | --- |
 | What | Every screen, its words and its rules: the pages, the Bluetooth update flow, the sign-in pages | The native shell: the bridge and what it can do, the web view, the bundle store |
-| How | The Deploy console workflow ([ci.md](ci.md#deploying-the-console-from-github-actions)), or `cloud/deploy.sh` on the owner's laptop, deploys the console; each app takes the new pages at its next start | iPhone: SideStore or `renew.sh` as before; Android: the app's own update, as before |
+| How | `cloud/deploy.sh` on the owner's laptop deploys the console (the Deploy console workflow is disabled while GitHub Actions is off: [ci.md](ci.md#deploying-the-console-from-github-actions)); each app takes the new pages at its next start | iPhone: SideStore or `renew.sh` as before; Android: the app's own update, as before |
 | When it needs one | | A bundle that needs a newer bridge than the app has is not taken; the app's settings and the page's foot say so |
 
 ### The parts
@@ -100,8 +100,8 @@ HTTP API (`GET /app/{proxy+}`, public like the pages, 10 a second and bursts of 
    with newer pages than the console has deployed, such as the Offline page before console 2.27.0, shows them. The same,
    a newer or an unknown version keeps the downloaded one. The built-in pages' starts are counted like a download's:
    two without `app.ready`, and the downloaded bundle is shown again, so a broken build cannot keep a phone on a blank
-   page. **Release builds of the apps come from `main` after that console is deployed** (tag `console-v<version>`
-   first, then the app), so built-in pages are only "newer" when they really are newer than what the console serves;
+   page. **Release builds of the apps come from `prod` after that console is deployed** (tag `console-v<version>`
+   on the `prod` commit first, then the app on a `prod` commit; [`release-flow.md`](release-flow.md#the-apps)), so built-in pages are only "newer" when they really are newer than what the console serves;
    a build from a branch with a console version that never ships would otherwise hold phones on its pages until the
    console passes that number. A path in a manifest is
    only a key: files are kept as `objects/<sha256>`, so no path from a server ever becomes a file name.
@@ -111,8 +111,9 @@ HTTP API (`GET /app/{proxy+}`, public like the pages, 10 a second and bursts of 
    fetches the manifest from the console's address built into it, over HTTPS (15 s at most). A manifest with the same
    id, or one that needs a newer bridge, changes nothing. Otherwise it fetches each file it does not have, four at a
    time, writes each to a temporary file, keeps it only if its size and SHA-256 are the manifest's, then writes the new
-   manifest as `current.json` in one rename, the one before becoming `previous.json`, and deletes the files neither
-   names. The page is told (`app.bundleReady`) and the new pages show at the next start (on the iPhone also at once,
+   manifest as `current.json` in one rename, the one before becoming `previous.json`, and deletes the files that
+   neither names nor the bundle on screen does (the desktop app from 0.1.21, #331; Android serves the launched
+   bundle from memory, so it keeps only the two manifests' files). The page is told (`app.bundleReady`) and the new pages show at the next start (on the iPhone also at once,
    with Reload in the app's settings).
 
 ### The bridge
@@ -185,7 +186,9 @@ page, "over Bluetooth from" whose phone it was, as on the website: the pages are
   built from its own configuration: scripts and styles from the bundle only; network to the console's API, the customer
   API, Cognito's user pool API and, from 0.8.1, the live API's WebSocket ([live.md](live.md#the-phone-apps)) only;
   images from the bundle, `data:` and, on the console, OpenStreetMap's tiles;
-  no form, no frame, no plugin, no base; and on the customer site, Trusted Types, as on the website.
+  no form, no frame, no plugin, no base; and on the customer site, Trusted Types, as on the website. A page is served
+  only through its route: an `.html` file asked for by its own path (`/admin/index.html`, `/index.html`) is not found,
+  so no page of the bundle arrives without its policy (Android from the start, the iPhone from 0.9.7, #333).
 - **What a page gets from the app.** An access token, which the page on the website holds anyway; never a refresh
   token after the sign-in that made it. Bluetooth that can only upload, never test, confirm or reset, and only after
   the console's yes; the board still takes only images signed with the project's key. Addresses opened only by the rule
@@ -236,7 +239,7 @@ when:
   to the system.
 
 So when the console gets a new page, CI fails until pages.json lists it and every app passes these checks. The
-Memfault page (`#/memfault`, an issue at `#/memfault/<id>`) and the In Memfault card came with console 2.6.0. They are
+Memfault page (`#/memfault`, named Crashes in the navigation from console 2.28.0, an issue at `#/memfault/<id>`) and the In Memfault card came with console 2.6.0. They are
 listed from apps 0.8.6 and desktop 0.1.3; the Memfault metrics card (console 2.11.0) from apps 0.8.9 and desktop
 0.1.5. On a phone they are under the console's sections, as on a narrow browser. The serial pages are the one exclusion: [below](#the-serial-pages).
 
@@ -254,8 +257,12 @@ The Serial console (`#/serial`) and Board setup (`#/setup`) need a board's USB s
   screens' Serial console and Board setup explanations are gone too. pages.json excludes both on `ios`.
 - **Android (from 0.8.8): both work, over USB OTG.** The app offers `usb` in its hello, and app.js makes it the
   page's `navigator.serial` (bridge.js `createBridgeSerial`), so serial.js, setup.js and recovery.js run as they
-  are. `usb.open` opens the first SEGGER J-Link on the cable through usb-serial-for-android (the console's port,
-  VCOM1, first, then VCOM0, which Board setup's seal watch asks for second), after Android's permission prompt.
+  are. `usb.open` opens a SEGGER J-Link on the cable through usb-serial-for-android (the console's port, VCOM1,
+  first, then VCOM0, which Board setup's seal watch asks for second), after Android's permission prompt (once
+  per J-Link). With more than one J-Link on the cable (two DKs on a hub; from 0.9.10, #348) every open, the log
+  port's included, asks which board in a dialog listing them by product name and serial number (Android asks
+  for each first, so the serial numbers show); Cancel is `cancelled`. While the page has a port of one J-Link
+  open another is `busy`, and a J-Link that comes off the cable closes only its own ports.
   `usb.write` takes base64 of at most 12 KiB, and the page splits larger writes. What the board sends comes as
   `usb.data` as it arrives, with no pacing. A port that fails or comes off the cable sends `usb.closed`.
   This is enough for the whole flow:
@@ -264,10 +271,12 @@ The Serial console (`#/serial`) and Board setup (`#/setup`) need a board's USB s
     on the bridge;
   - MCUboot's serial recovery, base64 lines of 128 bytes in requests of 1 KiB, and an image of about 900 KB,
     which at 115200 baud takes as long as on a computer.
-  The classic screens' USB console (one command at a time) is unchanged. An Android app before 0.8.8 has no
-  `usb`, so its pages leave both out, as on the iPhone. Tests: `ShellUsbTest` (a fake J-Link: ports,
-  permission, a 384-byte line, the bootloader's answer, a 900 KB image, unplugging) and bridge.test.mjs
-  (`createBridgeSerial` with recovery.js). None of this has run on a phone with a board yet.
+  The classic screens' USB console (one command at a time) asks which board the same way from 0.9.10, and its
+  "Try the other port" stays on the J-Link that was open. An Android app before 0.8.8 has no `usb`, so its
+  pages leave both out, as on the iPhone. Tests: `ShellUsbTest` (fake J-Links: ports, permission, a 384-byte
+  line, the bootloader's answer, a 900 KB image, unplugging, and with two J-Links the question on every open,
+  the busy board, a replug and a page left while asking), `ProbeChoiceTest` (the classic console's choice) and
+  bridge.test.mjs (`createBridgeSerial` with recovery.js). None of this has run on a phone with a board yet.
 
 ### Scan board
 
@@ -356,7 +365,7 @@ bridge; the share sheet, the file chooser and the quick actions; Scan board with
 
 ## Configuration
 
-The apps need eleven values from the deployed stack. They are not in git: the repository is public,
+The apps need the values from the deployed stack. They are not in git: the repository is public,
 and they name the AWS account. `apps/configure.sh` writes them from `cloud/.deploy/outputs.json`
 into `apps/config/cranium.json`, which git ignores, and each app reads that file at build time.
 
@@ -390,6 +399,10 @@ A stack from before 2.4.0 gets a file without it (`configure.sh` says so), and a
 not exactly `wss://<API id>.execute-api.<region>.amazonaws.com/<stage>`, in the user pool's Region, stops the build.
 The release workflow takes the configuration from the `CRANIUM_CONFIG_JSON` secret, so the secret needs the new key
 too: run `apps/configure.sh` after deploying 2.4.0 or later, then set the secret from the file again.
+
+`piUploadOrigin` is the exact firmware bucket origin, from the stack's `FirmwareBucketName` and `Region` outputs.
+Apps from 0.9.14 allow the Firmware page to PUT a signed Pi image package to that origin; it is not allowed in the
+customer site's policy. Older app configurations without it keep the website-upload fallback.
 
 `apps/config/cranium.example.json` has this shape with made-up values, for building without a stack.
 
@@ -494,7 +507,7 @@ of 0.6 to 0.8.1 are no longer the way in. How the site's features work in a shel
 
 | Feature | In the app |
 | --- | --- |
-| Tabs, safe areas | The site's phone layout and tab bar (Overview, Sessions, Transitions, Library, Devices); the web view keeps clear of the top, the site draws to the bottom as on a phone browser |
+| Tabs, safe areas | The site's phone layout and its floating tab bar (Overview, Devices, Sessions, Transitions, Library); the web view keeps clear of the top, the site draws to the bottom as on a phone browser |
 | Import session | The file picker: iPhone, the web view's own; Android, `ACTION_GET_CONTENT` with the MIME types the `accept` list names (`.csv`, `.json`, `.bin`), any file when a name is unknown |
 | Export, Back up, CSV | `file.share` through the share sheet (Save to Files, AirDrop, mail). A backup over about 3 MB passes the bridge's 4 MiB request limit and is refused |
 | Explore demo, My journal, saved moments, range | Kept by the app (`storage.*`), so they last across launches on both phones; what an older app left in the page's `localStorage` is moved over once. An app without `storage` says "This app cannot keep the journal" |
@@ -870,7 +883,9 @@ already arrived, been checked for board, layout and version, and is signed by th
 the signature at the restart). The image still runs on trial and reverts unless it is proved. Only an update waiting in
 the window can be accepted; a cloud update that waits for a button is shown but not accepted from the phone.
 
-**Not covered.** Firmware 1.19.0 runs on an nRF7002 DK. The Offline page has run in the iPhone Simulator and in a
+Apps 0.9.1 (console 2.27.5) put the serial console's `BT_PASSKEY` and `BT_OFFLINE|NEW` on the activity log, never the passkey.
+
+**Not covered.** Firmware 1.19.0 runs on an nRF7002 DK; 1.19.1 and later (the first with sessions too) have not been used from a phone against a board. The Offline page has run in the iPhone Simulator and in a
 browser with a stand-in for the app's bridge, not yet against a board from a phone or a Mac. See the pull request for
 what was and was not tested.
 
@@ -935,10 +950,12 @@ actions: [`docs/aws-iot.md`](aws-iot.md#the-phone-apps-on-the-console).
 
 ## Updates on every phone
 
-A new version reaches every phone that has the app, from anywhere and for free. A release is made by the workflow
-`.github/workflows/release-apps.yml`, from a tag `android-v<version>` or `ios-v<version>` or from **Run workflow** on
-GitHub's website ([`docs/ci.md`](ci.md#releasing-the-apps)), or from a release manager's computer with the same scripts.
-Either way it ends on the console, and the phones take it from there.
+A new version reaches every phone that has the app, from anywhere and for free. While GitHub Actions is off (since
+2026-11-24) a release is made only from a release manager's computer: `apps/android/build-release.sh` and
+`apps/ios/scripts/build-ipa.sh --publish`. The workflow `.github/workflows/release-apps.yml`, which made one from a tag
+`android-v<version>` or `ios-v<version>` or from **Run workflow** on GitHub's website
+([`docs/ci.md`](ci.md#releasing-the-apps)), is disabled with the rest. A release ends on the console, and the phones
+take it from there.
 
 **Android: in the app.** The app asks the console's `GET /api/apps` when it opens and once a day in the background
 (WorkManager, on any network), and compares the highest `versionCode` published with its own. A newer one shows as
@@ -954,9 +971,9 @@ phone with fingerprint unlock the check happens when the app opens. The code is 
 `apps/android/app/src/main/java/com/craniumiot/cranium/update/`.
 
 **iPhone: SideStore.** [SideStore](https://sidestore.io) is a free, open-source app that signs apps on the iPhone with
-the person's own Apple ID (a free account will do) and keeps them up to date from "sources". The release workflow builds
-the app as an **unsigned IPA** (`apps/ios/scripts/build-ipa.sh`) and publishes it on the console
-(`apps/ios/scripts/publish.sh`); each member has a source of their own that lists it. Once, for each member of the team:
+the person's own Apple ID (a free account will do) and keeps them up to date from "sources". A release builds
+the app as an **unsigned IPA** (`apps/ios/scripts/build-ipa.sh`, on a Mac while the release workflow is off) and
+publishes it on the console (`apps/ios/scripts/publish.sh`); each member has a source of their own that lists it. Once, for each member of the team:
 
 1. Install SideStore on the iPhone with a computer, by
    [SideStore's own guide](https://docs.sidestore.io/docs/installation/prerequisites), and sign in to it with your own
@@ -1023,6 +1040,7 @@ source does not, since SideStore reads it every time it looks for updates.
 
 **The owner's iPhone, from the Mac.** `apps/ios/scripts/renew.sh --schedule` keeps building the app from `main` and
 installing it over the Mac's Wi-Fi with Xcode's free team, as before ([`apps/ios/README.md`](../apps/ios/README.md)).
+That is the owner's own phone, not a release, so it can run ahead of the live console.
 It does not need the console, and it works with SideStore on other phones.
 
 **Publishing the iPhone app by hand.** `apps/ios/scripts/build-ipa.sh --publish`, on a Mac with Xcode and
@@ -1044,7 +1062,9 @@ A version is published once and only upward, by its version and its build (`CURR
 See `apps/ios/README.md` and `apps/android/README.md`. The iPhone app reaches the team through SideStore (above), and
 can still go to TestFlight with an App Store Connect API key kept in `~/.cranium`, never in git, for a paid team. The
 Android app is a signed APK, published on the console's Apps page by `apps/android/build-release.sh` (above) for the
-team to download. The newest published build of each app is also in git, in `apps/dist/` with `SHA256SUMS`, byte for
-byte what the console serves (`apps/fetch-builds.sh`; [`apps/README.md`](../apps/README.md)). Those builds hold the
+team to download. A published build of each app is also in git, in `apps/dist/` with `SHA256SUMS`, byte for byte what
+the console served (`apps/fetch-builds.sh`; [`apps/README.md`](../apps/README.md)): the phone apps' 0.8.16. Versions
+0.8.21, 0.9.0 and 0.9.1 were published by the release workflow and never fetched into git, and no later version has a release
+tag. Those builds hold the
 configuration above: the console's address and its public client and pool IDs, which the console's own website serves
 to every visitor, and no password, key or token. Local builds stay out of git.

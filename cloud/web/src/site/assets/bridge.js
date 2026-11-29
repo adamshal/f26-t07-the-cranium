@@ -260,6 +260,15 @@ export function readAppConfig(value) {
   if (typeof region !== 'string' || !REGION.test(region)) return null;
   if (typeof userPoolId !== 'string' || POOL.exec(userPoolId)?.[1] !== region) return null;
   if (typeof mobileClientId !== 'string' || !CLIENT.test(mobileClientId)) return null;
+  let piUploadOrigin = null;
+  if (value.piUploadOrigin !== undefined && value.piUploadOrigin !== null) {
+    const bucketOrigin =
+      /^https:\/\/([a-z0-9](?:[a-z0-9.-]{1,61}[a-z0-9])?)\.s3\.([a-z]{2}(?:-[a-z]+)+-[0-9]{1,2})\.amazonaws\.com$/.exec(
+        value.piUploadOrigin
+      );
+    if (!bucketOrigin || bucketOrigin[2] !== region) return null;
+    piUploadOrigin = value.piUploadOrigin;
+  }
   let customer = null;
   const { customerApiUrl, customerRegion, customerUserPoolId, customerClientId } = value;
   if (
@@ -282,6 +291,7 @@ export function readAppConfig(value) {
     region,
     userPoolId,
     mobileClientId,
+    piUploadOrigin,
     customer,
     example: value.example === true,
     // The live API's WebSocket (docs/live.md), from a shell that gives it; without it the pages poll.
@@ -380,10 +390,10 @@ export function appWords(hello) {
   return `${name}${shell}, ${pages}, ${source}${newer}`;
 }
 
-// A board's USB serial port through the Android app (usb.*): what navigator.serial is in Chrome, so that
-// the Serial console and Board setup (serial.js, setup.js) run as they are. The app has no port chooser:
-// requestPort opens the J-Link's console port (VCOM1) first, then the other one, which is the order both
-// pages ask for them in.
+// A board's USB serial port through the Android or Mac app (usb.*): what navigator.serial is in Chrome, so
+// that the Serial console and Board setup (serial.js, setup.js) run as they are. requestPort opens the next
+// free port of the J-Link the person chose, the console port (VCOM1) first, then the other one, which is the
+// order both pages ask for them in.
 
 // The board's only rate (recovery.js BAUD_RATE).
 const USB_BAUD_RATE = 115200;
@@ -537,7 +547,11 @@ export function createBridgeSerial(bridge) {
   }
 
   return {
-    /** Opens the next free port of the J-Link: the app asks the person the first time. */
+    /**
+     * Opens the next free port of the J-Link the person chooses (bridge.json usb.open). Android asks the first
+     * time for each J-Link (its permission question) and, with more than one on the cable, which board on every
+     * open; the Mac app asks which board on every open (its sheet, from 0.4.2).
+     */
     async requestPort() {
       let opened;
       try {

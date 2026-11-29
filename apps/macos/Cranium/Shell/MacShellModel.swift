@@ -107,6 +107,8 @@ final class MacShellModel: ObservableObject {
         if let config = loaded?.config {
             makePools(config)
         }
+        // The serial sheet goes on the window whose page asked (#332).
+        shared.windowOf = { [weak self] id in self?.windows.first { $0.windowID == id }?.webView?.window }
         #if DEBUG
         // A smoke run may have no window to start it (see smokeIfAsked).
         if ProcessInfo.processInfo.environment["CRANIUM_MAC_SMOKE"] != nil { Task { await start() } }
@@ -204,7 +206,18 @@ final class MacShellModel: ObservableObject {
             return
         }
         if let newest = await store.newest(), newest.id != bundle?.id {
+            // A board's window halfway through Board setup or a Bluetooth update would lose its ports or the radio
+            // to a reload it did not ask for: the newer pages wait until no other window holds either.
+            if others.contains(where: { shared.serial.holds(owner: $0.windowID) || shared.hub.owns($0.windowID) }) {
+                updateNote = "Newer pages are ready: Reload shows them once Board setup or the update in a board's window is done."
+                webView?.reload()
+                return
+            }
             phase = .ready(newest)
+            // Every window follows `phase`, so each one's page is loaded again too: a board's window left on the
+            // old pages would load setup.js and serial.js from a build folder the new bundle does not have.
+            for window in windows { window.webView?.reload() }
+            return
         }
         webView?.reload()
     }

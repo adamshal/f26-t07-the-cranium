@@ -24,7 +24,7 @@ manifest, the same rules, and the same files the phones get.
 | Where | `<userData>/bundle/`: `objects/<sha256>`, `current.json`, `previous.json`, `state.json`. `<userData>` is `%APPDATA%\Cranium` on Windows and `~/.config/Cranium` on Linux |
 | At start | The current bundle, if every file it names is there with its size and SHA-256 and it is not marked bad. Else the previous one, checked the same way. Else the copy built into the app (`resources/bundle/`, made by `cloud/web/build-bundle.mjs` when the app is built) |
 | Good or bad | A bundle is good once its pages say `app.ready`. One that has not said it after two starts is marked bad, never shown or fetched again |
-| Updates | At start, and when the window comes back to the front at most every 10 minutes. The app fetches `<console>/app/manifest.json` (15 s), reads it as `bundle.mjs` does, and fetches each file it does not have, four at a time. It keeps a file only with its manifest's size and SHA-256, then makes the manifest current in one rename; the old one becomes the previous. The pages are told (`app.bundleReady`), and **Reload the pages** (File menu, or Settings) shows them |
+| Updates | At start, and when the window comes back to the front at most every 10 minutes. The app fetches `<console>/app/manifest.json` (15 s), reads it as `bundle.mjs` does, and fetches each file it does not have, four at a time. It keeps a file only with its manifest's size and SHA-256, then makes the manifest current in one rename; the old one becomes the previous. It deletes the files that neither manifest names, except those of the bundle on screen, which the window still serves until Reload; a Reload still choosing its bundle and the deletion take turns, so the bundle it shows is the one kept (from 0.1.21, #331). The pages are told (`app.bundleReady`), and **Reload the pages** (File menu, or Settings) shows them |
 | Too new | A manifest that needs a newer bridge is not taken. Settings says the app needs an update |
 
 `src/lib/manifest.mjs` is a copy of `bundle.mjs`'s reader, because the app is packaged from `apps/desktop/` alone.
@@ -149,8 +149,9 @@ A release of one system is a tag. The installers end in `apps/dist/` in git, nex
 
 1. **Make the version.** Bump `extraMetadata.version` in `apps/desktop/electron-builder.<system>.yml`, and add the
    version's entry at the top of `apps/desktop/CHANGELOG.<system>.md` ([docs/versions.md](versions.md)).
-2. **Tag and push.** Commit, then tag that commit `desktop-windows-v<version>` or `desktop-linux-v<version>`, and push
-   the tag. Or press Run workflow under Actions > Release the apps, with app `desktop-windows` or `desktop-linux` and
+2. **Tag and push.** Commit it in a pull request to `main`. Once a prod deploy has moved `prod` to it
+   ([release-flow.md](release-flow.md#the-apps)), tag that `prod` commit `desktop-windows-v<version>` or
+   `desktop-linux-v<version>`, and push the tag. Or press Run workflow under Actions > Release the apps, with app `desktop-windows` or `desktop-linux` and
    the tag as `ref`.
 3. **The release job runs.** The Desktop app job of
    [`release-apps.yml`](../.github/workflows/release-apps.yml) runs on that system:
@@ -171,8 +172,8 @@ A release of one system is a tag. The installers end in `apps/dist/` in git, nex
      `apps/fetch-builds.sh` uses too);
    - prints the `git add -f` and `git commit` lines. `apps/dist/` stays ignored for anything else.
 
-GitHub refuses a file over 100 MB in git. An Electron installer is about 80 to 110 MB (each system's page gives the
-sizes of its own). So the fetch script keeps any file over 100 MiB in parts of 90 MiB, `<installer>.part01`,
+GitHub refuses a file over 100 MB in git. The 0.1.0 installers are 89 to 126 MB: the .rpm 89.0 MB, the .deb 99.3 MB,
+the two Windows .exe files 120.7 and 120.9 MB, and the AppImage 125.7 MB. So the fetch script keeps any file over 100 MiB in parts of 90 MiB, `<installer>.part01`,
 `.part02`, ..., with the whole file's SHA-256 in `<installer>.sha256`, all listed in `SHA256SUMS` and the parts in
 `latest.json`. `apps/join-build.sh <installer> [folder]` joins them, checks the SHA-256 and keeps the file only if it
 matches (an AppImage made executable). `--allow-large` puts the whole file in instead, for a repository that keeps
@@ -188,7 +189,8 @@ Tried, from a checkout on a Mac with `npm start`. A Mac is not a target of this 
 - The customer site's and the console's sign-in pages drew, with no errors from the page.
 - Nobody was signed in.
 
-The core's tests (`npm test`) run with no Electron, in CI on Ubuntu.
+The core's tests (`npm test`) run with no Electron, in local CI's `desktop-core` job (`scripts/ci/local-ci.sh`, on
+macOS, Linux or Windows; [docs/ci.md](ci.md#local-ci-github-actions-is-off)).
 
 Not tried yet:
 

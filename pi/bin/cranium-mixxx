@@ -4,8 +4,9 @@
 #                              writes them to mixxx.log only when its buffer fills or on a critical
 #   --log-max-file-size        MIXXX_LOG_MAX_BYTES, as Mixxx stops logging at 100 MB by default
 #   --developer                only if mixxx.cfg does not have [Controller] midi_through_enabled 1:
-#                              otherwise Mixxx hides the Midi Through port the mapping runs on
-#   --settings-path            only if MIXXX_DIR is not ~/.mixxx
+#                              otherwise Mixxx hides the Midi Through port the mapping runs on. CRANIUM
+#                              Mix's engine (Mixxx 2.5.6) has no such setting, so it always gets it
+#   --settings-path MIXXX_DIR  always: NauticMixxx's own launcher takes it over NAUTICMIXXX_PROFILE
 # Then MIXXX_ARGS, then any arguments given here.
 #
 # Under pasuspender, which frees the sound card from PulseAudio, as Mixxx's own menu entry does, but
@@ -14,9 +15,10 @@
 set -euo pipefail
 . "$(dirname "$(readlink -f "$0")")/cranium-env"
 
-args=(--log-flush-level warning --log-max-file-size "$MIXXX_LOG_MAX_BYTES")
-if [ "$(readlink -m "$MIXXX_DIR")" != "$(readlink -m "$HOME/.mixxx")" ]; then
-    args+=(--settings-path "$MIXXX_DIR")
+args=(--log-flush-level warning --log-max-file-size "$MIXXX_LOG_MAX_BYTES" --settings-path "$MIXXX_DIR")
+mixxx_bin=${MIXXX_BIN:-mixxx}
+if [ ! -x "$mixxx_bin" ] && ! command -v "$mixxx_bin" > /dev/null; then
+    mixxx_bin=mixxx
 fi
 # Mixxx writes the setting as 1 or true.
 if ! sed -n '/^\[Controller\]/,/^\[/p' "$MIXXX_DIR/mixxx.cfg" 2>/dev/null \
@@ -39,7 +41,7 @@ if command -v pasuspender > /dev/null && pasuspender -- true > /dev/null 2>&1; t
 fi
 
 case "$MIXXX_AUDIO" in
-    native)  exec "${wrap[@]}" mixxx "${args[@]}" ;;
-    pw-jack) exec "${wrap[@]}" pw-jack mixxx "${args[@]}" ;;
+    native)  exec "${wrap[@]}" "$mixxx_bin" "${args[@]}" ;;
+    pw-jack) exec "${wrap[@]}" pw-jack "$mixxx_bin" "${args[@]}" ;;
     *) echo "cranium-mixxx: MIXXX_AUDIO is \"$MIXXX_AUDIO\": it must be native or pw-jack" >&2; exit 2 ;;
 esac

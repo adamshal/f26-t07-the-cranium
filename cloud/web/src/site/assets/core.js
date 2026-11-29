@@ -157,6 +157,12 @@ const SECTIONS = [
   'offline',
   // What Memfault knows of the boards: its issues, and an issue's traces (memfault-page.js).
   'memfault',
+  // Our own issues: the boards' crashes, faults and stuck restarts, grouped by signature (issues-page.js),
+  // under Memfault in the sections (docs/own-observability.md).
+  'issues',
+  // Our own vitals: crash-free, connected and up to date over time, for the fleet and a board (vitals-page.js),
+  // under Monitoring beside Crashes (docs/own-observability.md, stage 2).
+  'vitals',
   // The console's DynamoDB tables, read only, for release managers, under Developer (db-page.js).
   'database',
   // Two to four boards side by side, with their version timelines (compare.js): #/compare?boards=a,b.
@@ -168,6 +174,8 @@ const SECTIONS = [
 export const RELEASE_PRODUCTS = Object.freeze(['console', 'firmware', 'iphone', 'android', 'desktop', 'mac']);
 // The tables of the Database page (cloud/api/src/lib/db.mjs TABLES).
 const DB_TABLES = ['state', 'audit', 'events'];
+// One of our own issues (cloud/api/src/lib/issues.mjs): 12 hex digits of its signature's SHA-256.
+export const OWN_ISSUE = /^[0-9a-f]{12}$/;
 // A staged rollout's id (cloud/api/src/lib/fleet.mjs): rol-<yyyymmddThhmmssZ>-<6 hex>.
 const ROLLOUT = /^rol-\d{8}T\d{6}Z-[0-9a-f]{6}$/;
 
@@ -219,6 +227,10 @@ function routeOf(section, item) {
   if (section === 'rollouts' && isRolloutId(item)) return { view: 'rollout', id: item };
   // One Memfault issue: its traces and backtraces (memfault-page.js).
   if (section === 'memfault' && /^[1-9]\d{0,15}$/.test(item)) return { view: 'issue', id: item };
+  // One of our own issues: its boards and its timeline (issues-page.js).
+  if (section === 'issues' && OWN_ISSUE.test(item)) return { view: 'own-issue', id: item };
+  // One board's vitals: its days, signal and memory (vitals-page.js).
+  if (section === 'vitals' && isThing(item)) return { view: 'board-vitals', thing: item };
   // One table of the Database page (db-page.js).
   if (section === 'database' && DB_TABLES.includes(item)) return { view: 'database', table: item };
   // One week's report (reports.js).
@@ -235,6 +247,8 @@ export function routeHash(route) {
   if (route?.view === 'diagnostics' && isThing(route.thing)) return `#/diagnostics/${route.thing}`;
   if (route?.view === 'rollout' && isRolloutId(route.id)) return `#/rollouts/${route.id}`;
   if (route?.view === 'issue' && /^[1-9]\d{0,15}$/.test(route.id ?? '')) return `#/memfault/${route.id}`;
+  if (route?.view === 'own-issue' && OWN_ISSUE.test(route.id ?? '')) return `#/issues/${route.id}`;
+  if (route?.view === 'board-vitals' && isThing(route.thing)) return `#/vitals/${route.thing}`;
   if (route?.view === 'database' && DB_TABLES.includes(route.table)) return `#/database/${route.table}`;
   if (route?.view === 'report' && isReportWeek(route.week)) return `#/reports/${route.week}`;
   if (route?.view === 'release-notes' && RELEASE_PRODUCTS.includes(route.product)) {
@@ -370,7 +384,7 @@ const eventHidden = (value) => someOf([...new Set(['console', ...EVENT_KINDS, ..
 
 /** The filters of each page that has them: name -> how a value from the address is checked ('' for none). */
 export const FILTERS = Object.freeze({
-  devices: { q: searchText, status: oneOf(['online', 'offline', 'bluetooth', 'updating']), version: versionFilter },
+  devices: { q: searchText, status: oneOf(['online', 'offline', 'updating']), version: versionFilter },
   firmware: { q: searchText, status: oneOf(['active', 'revoked']) },
   deployments: { q: searchText, status: oneOf(['underway', 'ended']) },
   activity: {
@@ -396,6 +410,7 @@ export const FILTERS = Object.freeze({
     status: oneOf(['confirmed', 'pending', 'reset', 'disabled']),
   },
   memfault: { q: searchText, version: versionFilter },
+  issues: { q: searchText, status: oneOf(['open', 'regressed', 'fixed']) },
   // Not a filter of a list: the boards of the Compare page, as many as it takes (compare.js).
   compare: { boards: compareBoards },
 });
@@ -910,6 +925,8 @@ function readDevice(raw) {
     location: readLocation(item.location),
     // Its golden image, from firmware 1.19.3: only where the board reports one.
     ...(item.golden ? { golden: readGolden(item.golden) } : {}),
+    // Its Raspberry Pi's SD card, from a firmware built with --pi (console 2.30.0): only where the board reports one.
+    ...(readPiCard(item.pi) ? { pi: readPiCard(item.pi) } : {}),
   };
 }
 
@@ -1030,6 +1047,41 @@ function readTimeline(body) {
       .filter((stay) => stay.version !== null),
     cursor: typeof reply.cursor === 'string' && CURSOR.test(reply.cursor) ? reply.cursor : null,
     countedFrom: instant(reply.countedFrom),
+    generatedAt: instant(reply.generatedAt),
+  };
+}
+
+// What a board played (GET /api/devices/{thing}/plays, firmware 1.20.1, plays.js): each track Mixxx reported
+// playing on the board's Raspberry Pi, oldest first, with how long it played.
+
+/** How many of a board's plays its page shows: the newest, in the order played. */
+export const PLAYS_SHOWN = 200;
+
+/** One play. A text that is not one reads as empty, a number that is not one as not known. */
+export function readPlay(raw) {
+  const item = record(raw);
+  const bpm = typeof item.bpm === 'number' && item.bpm > 0 && item.bpm < 1000 ? Math.round(item.bpm * 10) / 10 : null;
+  return {
+    title: text(item.title, 120),
+    artist: text(item.artist, 120),
+    genre: text(item.genre, 120),
+    bpm,
+    key: optionalText(item.key, 12),
+    lengthS: whole(item.lengthS, 1, 86_400),
+    playedAt: instant(item.playedAt),
+    playedS: whole(item.playedS, 0, 86_400),
+    playing: item.playing === true,
+  };
+}
+
+function readPlays(body) {
+  const reply = record(body);
+  return {
+    thing: isThing(reply.thing) ? reply.thing : '',
+    plays: list(reply.plays)
+      .map(readPlay)
+      .filter((play) => play.playedAt !== null),
+    more: reply.more === true,
     generatedAt: instant(reply.generatedAt),
   };
 }
@@ -1182,15 +1234,282 @@ export function readGolden(raw) {
   return { version: versionOrNull(raw.version), counter, state: raw.state };
 }
 
-// Board types (cloud/api/src/lib/boards.mjs): what an image is for, and what a board is.
-export const BOARD_TYPES = Object.freeze(['nrf7002dk', 'nrf5340dk']);
-export const BOARD_LABELS = Object.freeze({ nrf7002dk: 'nRF7002 DK', nrf5340dk: 'nRF5340 DK' });
-// No Wi-Fi: a release for these goes to a board from the phone app, never by a deployment.
-export const BLUETOOTH_ONLY_TYPES = Object.freeze(['nrf5340dk']);
+// Raspberry Pi images, updated by blocks through the board (console 2.30.0; cloud/api/src/lib/pi-images.mjs,
+// docs/pi-delta-update.md). The Pi has no network: a board built with --pi, from firmware 1.20.0, keeps its image
+// on an SD card and downloads only the blocks that changed.
+
+// The first firmware that takes a Pi image, and only when built with --pi.
+export const PI_FIRST_FIRMWARE = '1.20.0+0';
+export const PI_HEADER_SIZE = 512;
+const PI_VERSION = /^[A-Za-z0-9._+-]{1,31}$/;
+// The one measured rate (docs/test-results.md): the download times are said at it.
+export const PI_RATE_BYTES_PER_SEC = 10_000;
+
+export function isPiVersion(text) {
+  return typeof text === 'string' && PI_VERSION.test(text);
+}
 
 /**
- * The boards a release can be offered to by a deployment: those of its type and its flash layout
- * that can take a job. `types` is thing -> { type, layout, bluetoothOnly } from the fleet, or null
+ * The header of a Pi image package (its first 512 bytes), read as a preview so that a wrong file is noticed
+ * before anything is sent: { version, blockSize, blocks, imageSize, imageOffset, packageSize }. Throws an Error
+ * in words. The server checks it again as a board does, its signature included.
+ */
+export function readPiHeader(bytes) {
+  if (!(bytes instanceof Uint8Array) || bytes.length < PI_HEADER_SIZE) {
+    throw new Error('This file is too short to be a Pi image package.');
+  }
+  const view = new DataView(bytes.buffer, bytes.byteOffset, PI_HEADER_SIZE);
+  const magic = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
+  if (magic !== 'CPDM' || view.getUint16(4, true) !== 1 || view.getUint16(6, true) !== PI_HEADER_SIZE) {
+    throw new Error('This is not a Pi image package: make one with tools/pi_image.py package.');
+  }
+  const blockSize = view.getUint32(8, true);
+  const blocks = view.getUint32(12, true);
+  const imageSize = Number(view.getBigUint64(16, true));
+  const imageOffset = Number(view.getBigUint64(32, true));
+  let version = '';
+  for (let index = 104; index < 136 && bytes[index] !== 0; index += 1) version += String.fromCharCode(bytes[index]);
+  if (!isPiVersion(version) || !Number.isSafeInteger(imageSize) || !Number.isSafeInteger(imageOffset)) {
+    throw new Error('The package header cannot be read.');
+  }
+  return { version, blockSize, blocks, imageSize, imageOffset, packageSize: imageOffset + imageSize };
+}
+
+/** Whether a board can take a Pi image: it reports its card (a Pi build) and runs 1.20.0 or later. */
+export function takesPiImage(device) {
+  const running = parseVersion(device?.fw?.version ?? '');
+  return (
+    Boolean(device?.pi) &&
+    device.pi.card !== 'no_card' &&
+    running !== null &&
+    compareVersions(running, parseVersion(PI_FIRST_FIRMWARE)) >= 0
+  );
+}
+
+export const PI_CARD_WORDS = Object.freeze({
+  empty: 'Card empty',
+  ready: 'Card ready',
+  updating: 'Card updating',
+  no_card: 'No card',
+});
+
+export const PI_STEP_WORDS = Object.freeze({
+  idle: 'Waiting',
+  manifest: 'Checking the signed header',
+  table: 'Downloading the block hashes',
+  compare: 'Finding the changed blocks',
+  blocks: 'Downloading changed blocks',
+  done: 'Done',
+});
+
+// Why a board's Pi job failed (docs/pi-delta-update.md, "The job"). A reason not listed is shown as it is.
+export const PI_REASON_WORDS = Object.freeze({
+  bad_manifest: 'the header is not one its firmware reads',
+  bad_signature: 'the signature did not hold',
+  manifest_mismatch: 'the job and the signed header disagree',
+  too_large: 'the image is larger than its card or its card layout',
+  sd_absent: 'no SD card',
+  sd_io: 'the SD card failed',
+  download_failed: 'ten downloads in a row brought nothing new',
+  digest_mismatch: 'a block came wrong three times running',
+  sd_readback_mismatch: 'a block read back wrong from the card three times running',
+  unsupported: 'its firmware takes no Pi image',
+});
+
+/** A board's card in a few words: "Card ready, 2026.11.24-1, generation 3". */
+export function piCardWords(pi) {
+  if (!pi) return '';
+  const parts = [PI_CARD_WORDS[pi.card] ?? pi.card];
+  if (pi.version) parts.push(pi.version);
+  if (pi.generation > 0) parts.push(`generation ${pi.generation}`);
+  if (pi.card === 'updating' && pi.total > 0) parts.push(`${pi.done} of ${plural(pi.total, 'block')}`);
+  return parts.join(', ');
+}
+
+/** A time to download `bytes` at the measured rate: "about 4 min". */
+export function piDownloadTime(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return 'nothing to download';
+  const minutes = Math.ceil(bytes / PI_RATE_BYTES_PER_SEC / 60);
+  if (minutes < 60) return `about ${minutes} min`;
+  const hours = Math.round((minutes / 60) * 10) / 10;
+  return hours < 48 ? `about ${hours} h` : `about ${Math.round(hours / 24)} days`;
+}
+
+/** What one board downloads for a Pi image, from GET /api/pi-images/{version}/estimate. */
+export function piEstimateWords(estimate) {
+  if (!estimate) return '';
+  if (estimate.changed === 0) return 'Already holds it: nothing to download';
+  const from =
+    estimate.from === null
+      ? 'from an empty card'
+      : estimate.fromKnown
+        ? `from ${estimate.from}`
+        : `from ${estimate.from}, which this console never stored: every block at most`;
+  return (
+    `${estimate.changed.toLocaleString('en-US')} of ${plural(estimate.blocks, 'block')} ${from}: ` +
+    `${fileSize(estimate.bytes)}, ${piDownloadTime(estimate.bytes)} at 10 KB/s`
+  );
+}
+
+/** Where one board is with a Pi deployment, in words. */
+export function piProgressWords(row) {
+  if (!row) return '';
+  if (row.status === 'SUCCEEDED') {
+    if (row.fetched === 0) return 'Done: its card already held it';
+    const bytes = row.bytes === null ? '' : `, ${fileSize(row.bytes)}`;
+    return `Done: ${row.fetched ?? '?'} of ${row.changed ?? '?'} changed blocks downloaded${bytes}`;
+  }
+  if (row.status === 'FAILED' || row.status === 'REJECTED') {
+    const why = row.reason ? (PI_REASON_WORDS[row.reason] ?? row.reason) : 'no reason given';
+    return `Failed${row.step ? ` while ${(PI_STEP_WORDS[row.step] ?? row.step).toLowerCase()}` : ''}: ${why}`;
+  }
+  if (row.status === 'IN_PROGRESS') {
+    const step = PI_STEP_WORDS[row.step] ?? 'Started';
+    if (row.step === 'blocks' && row.total !== null && row.total > 0) {
+      return `${step}: ${row.done ?? 0} of ${row.total} (${row.progress ?? 0} %)`;
+    }
+    return step;
+  }
+  if (row.status === 'QUEUED') return 'Waiting for the board';
+  if (row.status === 'TIMED_OUT') return 'Ran out of time: deploy it again and the card goes on from where it stopped';
+  if (row.status === 'CANCELED') return 'Cancelled: the card keeps what it had';
+  return row.status.toLowerCase().replaceAll('_', ' ');
+}
+
+/** A board's Pi card as it reports it (from firmware 1.20.0 built with --pi), or null. */
+export function readPiCard(raw) {
+  if (!raw || typeof raw !== 'object' || !Object.hasOwn(PI_CARD_WORDS, raw.card)) return null;
+  return {
+    card: raw.card,
+    version: isPiVersion(raw.version) ? raw.version : null,
+    generation: whole(raw.generation, 0, 2 ** 32) ?? 0,
+    step: Object.hasOwn(PI_STEP_WORDS, raw.step) ? raw.step : 'idle',
+    done: whole(raw.done, 0, 2 ** 32) ?? 0,
+    total: whole(raw.total, 0, 2 ** 32) ?? 0,
+  };
+}
+
+function readPiImage(raw) {
+  const item = record(raw);
+  if (!isPiVersion(item.version)) return null;
+  return {
+    kind: 'pi',
+    version: item.version,
+    status: ['uploading', 'active', 'refused'].includes(item.status) ? item.status : 'refused',
+    size: whole(item.size, 1, Number.MAX_SAFE_INTEGER),
+    imageSize: whole(item.imageSize, 1, Number.MAX_SAFE_INTEGER),
+    blockSize: whole(item.blockSize, 1, 2 ** 20),
+    blocks: whole(item.blocks, 1, 2 ** 32),
+    sha256: /^[0-9a-f]{64}$/.test(item.sha256 ?? '') ? item.sha256 : '',
+    notes: text(item.notes, 500),
+    uploadedBy: person(item.uploadedBy),
+    uploadedAt: instant(item.uploadedAt),
+    verifiedAt: instant(item.verifiedAt),
+    refusedReason: text(item.refusedReason, 300),
+  };
+}
+
+const PI_EXECUTION_STATUSES = Object.freeze([
+  'QUEUED',
+  'IN_PROGRESS',
+  'SUCCEEDED',
+  'FAILED',
+  'REJECTED',
+  'CANCELED',
+  'TIMED_OUT',
+  'REMOVED',
+]);
+
+function readPiExecution(raw) {
+  const item = record(raw);
+  if (!isThing(item.thing) || !PI_EXECUTION_STATUSES.includes(item.status)) return null;
+  const count = (value) => whole(value, 0, Number.MAX_SAFE_INTEGER);
+  return {
+    thing: item.thing,
+    status: item.status,
+    step: Object.hasOwn(PI_STEP_WORDS, item.step) ? item.step : null,
+    progress: whole(item.progress, 0, 100),
+    done: count(item.done),
+    total: count(item.total),
+    fetched: count(item.fetched),
+    changed: count(item.changed),
+    bytes: count(item.bytes),
+    piVersion: isPiVersion(item.piVersion) ? item.piVersion : null,
+    generation: count(item.generation),
+    reason: typeof item.reason === 'string' && /^[a-z][a-z0-9_]{0,31}$/.test(item.reason) ? item.reason : null,
+    running: versionOrNull(item.running),
+    lastUpdatedAt: instant(item.lastUpdatedAt),
+  };
+}
+
+export function readPiDeployment(raw) {
+  const item = record(raw);
+  const id = text(item.id, 64);
+  if (!/^pi-[A-Za-z0-9_-]{1,60}$/.test(id)) return null;
+  const counts = record(item.counts);
+  return {
+    id,
+    version: isPiVersion(item.version) ? item.version : '',
+    status: text(item.status, 24),
+    createdAt: instant(item.createdAt),
+    createdBy: item.createdBy ? person(item.createdBy) : null,
+    note: text(item.note, 200),
+    things: list(item.things).filter(isThing),
+    counts: Object.fromEntries(
+      ['queued', 'inProgress', 'succeeded', 'failed', 'rejected', 'canceled', 'timedOut', 'removed'].map((name) => [
+        name,
+        whole(counts[name], 0, 1000) ?? 0,
+      ])
+    ),
+    executions: list(item.executions)
+      .map(readPiExecution)
+      .filter((row) => row !== null),
+  };
+}
+
+function readPiImages(body) {
+  const reply = record(body);
+  return {
+    images: list(reply.images)
+      .map(readPiImage)
+      .filter((image) => image !== null),
+    deployments: list(reply.deployments)
+      .map(readPiDeployment)
+      .filter((deployment) => deployment !== null),
+    firstFirmware: versionOrNull(reply.firstFirmware) ?? '1.20.0',
+    maxPackageSize: whole(reply.maxPackageSize, 1, Number.MAX_SAFE_INTEGER),
+  };
+}
+
+function readPiEstimate(raw) {
+  const item = record(raw);
+  if (!isThing(item.thing)) return null;
+  const count = (value) => whole(value, 0, Number.MAX_SAFE_INTEGER) ?? 0;
+  return {
+    thing: item.thing,
+    from: isPiVersion(item.from) ? item.from : null,
+    fromSource: ['card', 'deployment', 'none'].includes(item.fromSource) ? item.fromSource : 'none',
+    fromKnown: item.fromKnown !== false,
+    blocks: count(item.blocks),
+    changed: count(item.changed),
+    bytes: count(item.bytes),
+    imageBytes: count(item.imageBytes),
+    runs: count(item.runs),
+  };
+}
+
+/** Whether a Pi deployment still has a board waiting or at work. */
+export function piUnderWay(deployment) {
+  return (deployment?.counts?.queued ?? 0) + (deployment?.counts?.inProgress ?? 0) > 0;
+}
+
+// Board types (cloud/api/src/lib/boards.mjs): what an image is for, and what a board is.
+export const BOARD_TYPES = Object.freeze(['nrf7002dk']);
+export const BOARD_LABELS = Object.freeze({ nrf7002dk: 'nRF7002 DK' });
+
+/**
+ * The boards a release can be offered to by a deployment: those of its type and its flash layout.
+ * `types` is thing -> { type, layout } from the fleet, or null
  * while it is not known, when every board is offered and the server decides (400 incompatible_board,
  * 400 incompatible_layout).
  */
@@ -1200,7 +1519,7 @@ export function offeredBoards(devices, types, release) {
   const layout = release.layout ?? 1;
   return devices.filter((device) => {
     const known = types.get(device.thing);
-    return !known || (known.type === board && (known.layout ?? 1) === layout && !known.bluetoothOnly);
+    return !known || (known.type === board && (known.layout ?? 1) === layout);
   });
 }
 
@@ -1213,9 +1532,13 @@ export function compatibilityWords(release) {
   return `For ${boardTypeLabel(release.board)} · layout ${release.layout ?? 1}`;
 }
 
-/** "nRF5340 DK" for nrf5340dk; the type itself for one this console does not know. */
+/**
+ * "nRF7002 DK" for nrf7002dk. A type this console does not know, such as one put on ice, says so:
+ * "nrf5340dk (unknown type)". Nothing for none.
+ */
 export function boardTypeLabel(type) {
-  return BOARD_LABELS[type] ?? String(type ?? '');
+  if (type === null || type === undefined || type === '') return '';
+  return BOARD_LABELS[type] ?? `${type} (unknown type)`;
 }
 
 function readFirmware(body) {
@@ -2926,6 +3249,13 @@ export function createApi({
       const path = `/api/devices/${checked(isThing, thing)}/timeline`;
       return readTimeline(await get(asked === '' ? path : `${path}?${asked}`));
     },
+    /** What a board played, the newest `limit`, oldest first: { thing, plays, more, generatedAt } (plays.js). */
+    async plays(thing, { limit = null } = {}) {
+      const path = `/api/devices/${checked(isThing, thing)}/plays`;
+      if (limit === null) return readPlays(await get(path));
+      const count = checked((value) => Number.isInteger(value) && value >= 1 && value <= 500, limit);
+      return readPlays(await get(`${path}?${form({ limit: String(count) })}`));
+    },
     deployment: async (id) =>
       readDeployment(record(record(await get(`/api/deployments/${checked(isDeploymentId, id)}`)).deployment)),
     /** The boards' events between two times (ISO), newest first, a page at a time. */
@@ -2988,7 +3318,11 @@ export function createApi({
         things: things.map((thing) => checked(isThing, thing)),
       };
       if (note) body.note = note;
-      return readDeployment(record(record(await post('/api/deployments', body)).deployment));
+      const reply = record(await post('/api/deployments', body));
+      const deployment = readDeployment(record(reply.deployment));
+      // More than one board (console 2.30.1): the canary's deployment, and the staged rollout it is part of.
+      const rollout = reply.rollout ? record(reply.rollout).id : null;
+      return isRolloutId(rollout) ? { ...deployment, rollout } : deployment;
     },
     async cancel(id, force) {
       const path = `/api/deployments/${checked(isDeploymentId, id)}/cancel`;
@@ -3039,6 +3373,87 @@ export function createApi({
         }),
       };
     },
+    // Raspberry Pi images (console 2.30.0, cloud/api/src/handlers/pi-images.mjs).
+    /** The Pi images and the latest Pi deployments with each board's progress. */
+    piImages: async () => readPiImages(await get('/api/pi-images')),
+    /**
+     * Describe a package by its 512-byte header, which the server checks as a board does before it hands out
+     * the URL to PUT the package to: { image, upload: { url, headers, size, expiresAt } }.
+     */
+    async describePiImage({ header, notes = '' }) {
+      if (!(header instanceof Uint8Array) || header.length !== PI_HEADER_SIZE) {
+        throw new ApiError(0, 'bad_request', 'A package header is 512 bytes.');
+      }
+      const hex = Array.from(header, (byte) => byte.toString(16).padStart(2, '0')).join('');
+      const reply = record(await post('/api/pi-images', { header: hex, notes }));
+      const upload = record(reply.upload);
+      const url = typeof upload.url === 'string' && upload.url.startsWith('https://') ? upload.url : null;
+      if (url === null) throw new ApiError(0, 'bad_response', 'The server gave no address to send the package to.');
+      const headers = {};
+      for (const [name, value] of Object.entries(record(upload.headers))) {
+        if (/^[a-z0-9-]{1,64}$/.test(name) && typeof value === 'string') headers[name] = value;
+      }
+      return {
+        image: readPiImage(reply.image),
+        upload: {
+          url,
+          headers,
+          size: whole(upload.size, 1, Number.MAX_SAFE_INTEGER),
+          expiresAt: instant(upload.expiresAt),
+        },
+      };
+    },
+    /**
+     * Send the package straight to S3 with the URL describePiImage gave, reporting how much has gone. A 412 means
+     * the package is there already (an earlier upload finished): that is no error, the check that follows says.
+     */
+    sendPiPackage(upload, file, onProgress = () => {}) {
+      return new Promise((resolve, reject) => {
+        if (typeof XMLHttpRequest !== 'function') {
+          reject(new ApiError(0, 'unsupported', 'This browser cannot send a file with progress.'));
+          return;
+        }
+        const xhr = new XMLHttpRequest();
+        xhr.open('PUT', upload.url);
+        for (const [name, value] of Object.entries(upload.headers)) xhr.setRequestHeader(name, value);
+        xhr.setRequestHeader('content-type', 'application/octet-stream');
+        xhr.upload.onprogress = (event) => {
+          if (event.lengthComputable && event.total > 0) onProgress(event.loaded / event.total);
+        };
+        xhr.onload = () => {
+          if ((xhr.status >= 200 && xhr.status < 300) || xhr.status === 412) resolve({ already: xhr.status === 412 });
+          else if (xhr.status === 403) {
+            reject(
+              new ApiError(403, 'upload_refused', 'S3 refused the package: its address may have expired. Try again.')
+            );
+          } else reject(new ApiError(xhr.status, 'upload_failed', `S3 answered ${xhr.status} to the package.`));
+        };
+        xhr.onerror = () => reject(new ApiError(0, 'network', 'The package could not reach S3. Check the connection.'));
+        xhr.send(file);
+      });
+    },
+    /** Check what arrived in S3; the image can be deployed once this says "active". */
+    async verifyPiImage(version) {
+      const path = `/api/pi-images/${encodeURIComponent(checked(isPiVersion, version))}/verify`;
+      return readPiImage(record(await post(path, {})).image);
+    },
+    /** What each board with a Pi would download for an image, against what it holds. */
+    async piEstimate(version) {
+      const reply = record(await get(`/api/pi-images/${encodeURIComponent(checked(isPiVersion, version))}/estimate`));
+      return list(reply.boards)
+        .map(readPiEstimate)
+        .filter((item) => item !== null);
+    },
+    /** A pi_delta job to these boards. */
+    async deployPiImage({ version, things, note = '' }) {
+      const path = `/api/pi-images/${encodeURIComponent(checked(isPiVersion, version))}/deploy`;
+      const body = { things: things.map((thing) => checked(isThing, thing)), note };
+      return readPiDeployment(record(await post(path, body)).deployment);
+    },
+    async cancelPiDeployment(id, force = false) {
+      const path = `/api/pi-deployments/${checked((value) => /^pi-[A-Za-z0-9_-]{1,60}$/.test(value), id)}/cancel`;
+      return readPiDeployment(record(await post(path, { force: force === true })).deployment);
+    },
     /** A release's note, changed after its upload: the whole note, '' for none. */
     async setNotes(version, notes) {
       const path = `/api/firmware/${encodeURIComponent(checked(isVersion, version))}/notes`;
@@ -3057,9 +3472,24 @@ export function createApi({
       return record(await request(method, path, body));
     },
     /**
+     * Our own issues (issues-page.js): reads only, of the list and of one issue, over a number of days.
+     */
+    async issuesRequest(path) {
+      const read = typeof path === 'string' && /^\/api\/issues(?:\/[0-9a-f]{12})?(?:\?days=[1-9]\d?)?$/.test(path);
+      if (!read) throw new ApiError(0, 'bad_request', 'That is not a request of the Issues pages.');
+      return record(await request('GET', path));
+    },
+    /**
      * The Apps page's reads (apps.js reads its own answers): the apps, their configuration, and a link
      * to download an Android release, which the console puts on record. Tried once: a link is for now.
      */
+    // Our own vitals (vitals-page.js): reads only, of the fleet's and of one board's, over a number of days.
+    async vitalsRequest(path) {
+      const read =
+        typeof path === 'string' && /^\/api\/vitals(?:\/cranium-[0-9a-f]{16})?(?:\?days=[1-9]\d?)?$/.test(path);
+      if (!read) throw new ApiError(0, 'bad_request', 'That is not a request of the Vitals pages.');
+      return record(await request('GET', path));
+    },
     // What Memfault knows (memfault-page.js): reads only, of these four routes: the fleet, the issues, an
     // issue and a board.
     async memfaultRequest(path) {
@@ -4545,6 +4975,32 @@ const AUDIT_ACTIONS = {
     triedAlone: 'tried to start a golden promotion',
     icon: 'shield',
   },
+  // Raspberry Pi images (console 2.30.0): the package described, what arrived checked, a deployment and its end.
+  'firmware.pi_upload': {
+    done: 'uploaded the Pi image',
+    tried: 'tried to upload the Pi image',
+    triedAlone: 'tried to upload a Pi image',
+    icon: 'upload',
+  },
+  'firmware.pi_verify': {
+    done: 'checked the Pi image',
+    tried: 'tried to check the Pi image',
+    triedAlone: 'tried to check a Pi image',
+    icon: 'shield',
+  },
+  'deployment.pi_create': {
+    done: 'deployed the Pi image',
+    doneAlone: 'started a Pi deployment',
+    tried: 'tried to deploy the Pi image',
+    triedAlone: 'tried to start a Pi deployment',
+    icon: 'send',
+  },
+  'deployment.pi_cancel': {
+    done: 'cancelled the Pi deployment',
+    tried: 'tried to cancel the Pi deployment',
+    triedAlone: 'tried to cancel a Pi deployment',
+    icon: 'stop',
+  },
   'firmware.notes': {
     done: 'changed the note of',
     tried: 'tried to change the note of',
@@ -4841,6 +5297,15 @@ export const REFUSAL_WORDS = {
   golden_unsupported: 'A chosen board’s firmware cannot take a golden promotion: it needs 1.19.3',
   golden_not_running: 'A chosen board does not run that release',
   golden_release_too_old: 'Only firmware 1.19.3 and later can become golden',
+  // Raspberry Pi images (handlers/pi-images.mjs).
+  invalid_header: 'The package header was not 512 bytes in hex',
+  bad_manifest: 'That is not a Pi image package a board reads',
+  pi_too_large: 'The Pi image package is larger than one upload or a board’s card takes',
+  unknown_pi_image: 'There is no such Raspberry Pi image',
+  pi_not_uploaded: 'The Pi image’s package had not arrived in S3',
+  pi_package_mismatch: 'What arrived in S3 was not the package that was checked',
+  pi_image_refused: 'That Pi image was refused when its package was checked',
+  pi_unsupported: 'A chosen board does not report a Pi image card: it needs firmware 1.20.0 built with --pi',
   internal_error: 'Something went wrong on the server',
   invalid_body: 'The request could not be read',
   invalid_deployment: 'Not a valid deployment ID',
@@ -4862,6 +5327,8 @@ export const REFUSAL_WORDS = {
   unauthorized: 'The sign-in was not accepted',
   unknown_deployment: 'There is no such deployment',
   unknown_device: 'A board is not registered',
+  unknown_issue: 'No such issue in this window',
+  invalid_issue: 'Not a valid issue id',
   unknown_version: 'There is no such release',
   image_unavailable: 'The image could not be read; it may have been revoked',
   image_mismatch: 'The stored image is not the one that was verified',
@@ -4920,7 +5387,6 @@ export const REFUSAL_WORDS = {
   incompatible_layout: 'The release is built for another flash layout',
   invalid_layout_tlv: 'The flash layout in the image was not a positive whole number',
   invalid_layout: 'The flash layout was not a whole number from 1',
-  bluetooth_only: 'The board has no Wi-Fi and updates over Bluetooth from a phone',
   invalid_type: 'Not a board type this console knows',
   unknown_board: 'The image is for a board type this console does not know',
   invalid_board_tlv: 'The board type in the image was not one short word',
@@ -4936,6 +5402,7 @@ export const REFUSAL_WORDS = {
   invalid_target: 'Not a target of a rollout: boards, a group, a type or the fleet',
   invalid_types: 'The list of board types and their releases was not valid',
   invalid_canary: 'The canary was not a whole number from 1 to 5',
+  invalid_canaryMinutes: 'The canary’s time limit was not a whole number of minutes from 3 to 30',
   invalid_wave: 'The first wave was not a whole number from 1 to 50 boards',
   invalid_abortPercent: 'The share of failures to stop at was not a whole number from 1 to 100',
   invalid_stages: 'The number of stages was not a whole number from 1 to 10',
@@ -5204,6 +5671,10 @@ export const CHANGE_ACTIONS = Object.freeze([
   'firmware.notes',
   'firmware.golden_record',
   'golden.promote',
+  'firmware.pi_upload',
+  'firmware.pi_verify',
+  'deployment.pi_create',
+  'deployment.pi_cancel',
   'deployment.create',
   'deployment.cancel',
   'token.create',
@@ -5434,7 +5905,7 @@ function readPosition(raw) {
   return accuracy === null || at === null ? null : { lat, lon, accuracy, at };
 }
 
-/** What the server knows of a board's location: { status, at, apCount, checkedAt, bluetoothOnly }. */
+/** What the server knows of a board's location: { status, at, apCount, checkedAt }. */
 function readLocation(raw) {
   const item = anObject(raw) ? raw : {};
   return {
@@ -5442,7 +5913,6 @@ function readLocation(raw) {
     at: instant(item.at),
     apCount: whole(item.apCount, 0, 10),
     checkedAt: instant(item.checkedAt),
-    bluetoothOnly: item.bluetoothOnly === true,
   };
 }
 
@@ -5558,15 +6028,12 @@ export function distanceWords(metres) {
 }
 
 /**
- * Why a board has no place on the map, or null if it has one: { code, title, text }. A board with
- * Bluetooth only has no Wi-Fi to place it by; a board on older firmware never sends a scan.
+ * Why a board has no place on the map, or null if it has one: { code, title, text }. A board on
+ * older firmware never sends a scan.
  */
 export function unplacedReason(device) {
   if (device?.position) return null;
   const location = device?.location ?? { status: 'none' };
-  if (location.bluetoothOnly) {
-    return { code: 'bluetooth', title: 'Bluetooth only', text: 'An nRF5340 DK has no Wi-Fi, so nothing places it.' };
-  }
   switch (location.status) {
     case 'too_few':
       return {
@@ -5597,15 +6064,14 @@ export function unplacedReason(device) {
 
 /** The colour a board's marker takes: as its state reads on the Devices page. */
 export function markerTone(device) {
-  if (device?.location?.bluetoothOnly) return 'idle';
   if (deviceActivity(device) !== null) return 'act';
   if (device?.ota?.last === 'failed' || device?.ota?.last === 'rolled_back') return 'warn';
   return device?.online ? 'good' : 'idle';
 }
 
-/** Whether the console can send a board a command at all: it connects to AWS IoT, and has reported. */
+/** Whether the console can send a board a command at all: it has reported. */
 export function canCommand(device) {
-  return Boolean(device) && !device.location?.bluetoothOnly && (device.lastSeen !== null || device.online);
+  return Boolean(device) && (device.lastSeen !== null || device.online);
 }
 
 /** The board's answer to a command, from its log (tag CMD, with the command's id in it), or null. */
