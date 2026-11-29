@@ -97,18 +97,23 @@ it: replay its commits onto a new branch from `main` and open a new pull request
 
 1. Change the code, and bump the version in its file. Firmware: `scripts/firmware/build.sh` takes the next unused one by itself.
 2. Add the entry at the top of its changelog. The first paragraph is what people see, at most 440 characters.
-3. Commit both with the change, and tag that commit: `git tag -a console-v2.1.1 -m "<the first paragraph>"`, then
-   `git push origin main console-v2.1.1`. Tags are only ever added, never moved or deleted. For the console the tag
-   push is also the deploy: Actions runs `cloud/deploy.sh` for it.
+3. Commit both with the change, in a pull request to `main`. Merging does not deploy: the console goes live at the next
+   prod deploy, when `prod` moves to that commit ([`docs/release-flow.md`](release-flow.md)). Only the owner starts a
+   prod deploy, after approving its deploy package. The tag then goes on the deployed `prod` commit, with the package's
+   summary as its message: `git tag -a console-v2.1.1 -F <a file with the deploy package's summary>`, then
+   `git push origin console-v2.1.1`. Tags are only ever added, never moved or deleted, and a tag deploys nothing.
 4. For a GitHub Release, `scripts/release/notes.sh <from> <to> <area>` writes the notes from the commits between two tags.
 
 Every version listed in a changelog with a commit should have its tag; most of the apps' 0.8.9 to 0.8.22, their 0.9.2 to 0.9.7, 0.9.10 and 0.9.13, and the desktop
 app's 0.1.1 to 0.1.21 have none, and nor has the Mac app. The firmware's 1.14.1 to 1.15.0, 1.18.0, 1.19.2 and 1.19.3 are tagged.
 
-**Console tags are deploy tags.** Pushing `console-v<version>` starts the Deploy console workflow, which deploys that commit
+**Console tags mark deploys.** A `console-v<version>` tag goes on the `prod` commit that was deployed, with the deploy
+package's summary as its message ([`release-flow.md`](release-flow.md)); it deploys nothing. The Deploy console workflow,
+off now, would still start on one as it stands, which is why it has to lose that start before it is turned on again
 ([`docs/ci.md`](ci.md#deploying-the-console-from-github-actions)). The console's tags are `console-v2.4.3` and before,
 `console-v2.11.0`, and `console-v2.12.0` onward made by Actions (2.13.1 has none). The versions in between, 2.4.4 to
-2.10.x, have no tag and get none afterwards: pushing one would redeploy that old version over the current console.
+2.10.x, have no tag and get none afterwards: with the workflow's tag start back, pushing one would redeploy that old version
+over the current console.
 Their commits are in the changelog.
 
 A few early firmware numbers (1.0.1, 1.0.2, 1.1.6, 1.7.3,
@@ -143,7 +148,7 @@ first, each its version and first paragraph (and its commit and date where the e
 A checkout that was never deployed has no `versions.json`: the foot says the version is not known, and What's new
 points to `cloud/CHANGELOG.md`. The local preview (`cloud/dev/preview.mjs`) makes it from the checkout.
 
-So a new console version shows once it is deployed: bump `cloud/VERSION`, add its entry, commit, merge, and push the tag `console-v<version>`; Actions deploys it. `cloud/deploy.sh` on a laptop is the fallback.
+So a new console version shows once it is deployed: bump `cloud/VERSION`, add its entry, commit, merge to `main`, then do a prod deploy ([`docs/release-flow.md`](release-flow.md)) and push the tag `console-v<version>` on that `prod` commit. While Actions is off, the prod deploy is `cloud/deploy.sh` on a laptop.
 
 ## Publishing an Android version
 
@@ -166,18 +171,24 @@ a version once and only upward, by `MARKETING_VERSION` and by `CURRENT_PROJECT_V
 
 ## Releasing from anywhere
 
-A tag does it all: `.github/workflows/release-apps.yml` builds and publishes the app the tag names, on GitHub Actions,
-once the commit has the new version and its changelog entry. Push the tag from any clone, or make it on GitHub's
-website (Releases > Draft a new release > Choose a tag > Create new tag on publish), or run the workflow again from
-Actions > Release the apps > Run workflow:
+While GitHub Actions is off nothing here runs, and before Release the apps is turned on again its tag start has to go
+([`release-flow.md`](release-flow.md#open-for-the-owner-to-decide)). As it stands, a tag does it all:
+`.github/workflows/release-apps.yml` builds and publishes the app the tag names, on GitHub Actions,
+once the commit has the new version and its changelog entry. Release builds come from `prod`, so the tag goes on a
+`prod` commit whose console is deployed ([`release-flow.md`](release-flow.md#the-apps)). Push the tag from any clone,
+or make it on GitHub's website (Releases > Draft a new release > Choose a tag > Create new tag on publish), or run the
+workflow again from Actions > Release the apps > Run workflow. With `notes` set to a file that holds the entry's first
+paragraph (`-F` takes it as it is, where backticks inside `-m "..."` would run as commands):
 
 ```sh
-git tag -a android-v0.7.3 -m "<the first paragraph>" && git push origin main android-v0.7.3
-git tag -a ios-v0.7.3 -m "<the first paragraph>" && git push origin main ios-v0.7.3
+git tag -a android-v0.7.3 -F "${notes:?}" refs/remotes/origin/prod && git push origin android-v0.7.3
+git tag -a ios-v0.7.3 -F "${notes:?}" refs/remotes/origin/prod && git push origin ios-v0.7.3
 ```
 
 `apps/release.sh <version>` does the same for both apps, the version numbers and the commit included
-([`apps/README.md`](../apps/README.md#release-a-new-version-team)). The workflow released both apps' 0.7.1 and 0.7.2, and
+([`apps/README.md`](../apps/README.md#release-a-new-version-team)), but on `main`: it commits the version numbers there
+and tags that commit, so until it follows the release flow, bump the versions in a pull request and tag the `prod`
+commit by hand. The workflow released both apps' 0.7.1 and 0.7.2, and
 the iPhone app's 0.7.0, this way ([`docs/ci.md`](ci.md#releasing-the-apps)), and it refuses a tag that is not the version in the app's files. It needs
 four repository secrets, all set now. The owner sets them from a clone (each read from standard input, none echoed;
 [`docs/ci.md`](ci.md#releasing-the-apps) has what each holds and what they risk):
