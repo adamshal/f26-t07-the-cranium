@@ -133,7 +133,12 @@ class SerialRulesTest {
             .firstOrNull { it.isFile }
             ?.readText()
         assumeTrue("firmware/app/src/console_cmd.c is not in this checkout", source != null)
-        val table = Regex("""status_sections\[] = \{(.*?)\n};""", RegexOption.DOT_MATCHES_ALL).find(source!!)
+        // STATUS|pi is available only when the board has the Pi link; the app has no Pi-only section form.
+        val appSectionsSource = source!!.replace(
+            Regex("""#if defined\(CONFIG_APP_PI_LINK\)[\s\S]*?#endif"""),
+            "",
+        )
+        val table = Regex("""status_sections\[] = \{(.*?)\n};""", RegexOption.DOT_MATCHES_ALL).find(appSectionsSource)
             ?: error("no status_sections in console_cmd.c")
         val sections = Regex("""\{ "([a-z]+)", print_[a-z_]+ }""").findAll(table.groupValues[1]).map { it.groupValues[1] }.toList()
         assertEquals(sections, command("STATUS").fields.single().choices!!.drop(1))

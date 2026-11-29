@@ -7,8 +7,8 @@
     "tfm": { "flash_free_min": 500, "ram_free_min": 12288 }
   },
   "no Bluetooth": {
-    "_measured": "1.18.0, first run of this check (#189): app 128410 flash / 36104 RAM free, mcuboot 15212 flash, tfm 552 flash / 12532 RAM. MCUboot's floor lowered to 12288 in 1.19.3 as for default, the same bootloader",
-    "app": { "flash_free_min": 122880, "ram_free_min": 32768 },
+    "_measured": "1.20.0, nRF7002 DK's default Pi link (#58) is enabled without Bluetooth too: app 120898 flash / 34928 RAM free. Its link uses about 2 KB of flash; lower the flash floor by 2560 bytes to leave 578 bytes above it. MCUboot's floor was lowered to 12288 in 1.19.3 as for default, the same bootloader",
+    "app": { "flash_free_min": 120320, "ram_free_min": 32768 },
     "mcuboot": { "flash_free_min": 12288 },
     "tfm": { "flash_free_min": 500, "ram_free_min": 12288 }
   },
