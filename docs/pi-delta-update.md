@@ -237,11 +237,12 @@ A Pi build reports its card with every heartbeat, as `pi` after the uptime in th
   (`pi_card_disk_lock_within()`). A card that holds it longer (one that fails, inside the SD stack's
   timeouts) leaves `pi` out of that heartbeat rather than hold up the main loop; the console keeps
   the last one for 90 s. The step and the counts are the update's, read a word at a time.
-- **Size:** at most 142 bytes (`PI_DELTA_REPORT_MAX` is 143, with the terminating zero). In a Pi build
-  the heartbeat's buffer grows by that and `,"pi":` (548 bytes in all, on the main loop's stack), and
-  the shadow document from 512 to 576 bytes (`CLOUD_REPORTED_MAX` in `cloud.h`; a `BUILD_ASSERT` in
-  `main.c` checks the heartbeat fits). The MQTT library sends the payload from the document and only
-  its header from its own 512-byte buffer.
+- **Size:** with the card and OS update reports, the `pi` object is at most 305 bytes
+  (`PI_DELTA_REPORT_MAX` is 306, with the terminating zero). In a Pi build the heartbeat's buffer is
+  711 bytes in all (on the main loop's stack), and the shadow document is 736 bytes
+  (`CLOUD_REPORTED_MAX` is 713 in `cloud.h`; a `BUILD_ASSERT` in `main.c` checks the heartbeat fits).
+  The MQTT library sends the payload from the document and only its header from its own 512-byte
+  buffer.
 
 ## The SD card
 
