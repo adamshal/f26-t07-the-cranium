@@ -9,7 +9,7 @@ The scripts are grouped by what they are for:
 | `fleet/` | `fleet-check.sh` | Checking that a fleet-management (3.11) demonstration is ready; it only reads |
 | `release/` | `github-release.sh`, `verify-github-release.sh`, `notes.sh`, `release-lib.sh` | Publishing a GitHub Release and checking one (`release-lib.sh` is shared by both) |
 | `console/` | `open-console.sh` | Signing in to AWS and opening the console |
-| `ci/` | `scan-tracked-files.sh`, `check-west-workspace.sh` | Checks CI runs; they also run by hand |
+| `ci/` | `local-ci.sh`, `heavy.sh`, `scan-tracked-files.sh`, `check-west-workspace.sh` | `local-ci.sh` runs the workflows' checks on your computer and sets the `local-ci` status (GitHub Actions is off: docs/ci.md, "Local CI"); `heavy.sh` runs a heavy job when it has its turn and the memory; the other two are checks CI runs, also by hand |
 | `docs/` | `render-diagrams.sh` | Redrawing the README's diagrams: each page in `pics/src/` becomes a PNG in `pics/`, at twice its size, through Chrome |
 
 Each script finds the repository from its own place, so it runs from any folder.
@@ -78,8 +78,8 @@ Setting up a blank board is `scripts/board/new-board.sh`, and by hand [`docs/new
 
 | Folder | What's in it | In git? |
 | --- | --- | --- |
-| `binaries/` | Every build's signed image, and `latest.*` pointing at the newest | No, only its README |
-| `binaries/golden/` | The frozen golden image. Irreplaceable: see `binaries/README.md` | No |
+| `binaries/` | Every build's signed image, and `latest.*` pointing at the newest | Yes, up to 1.15.0: the signed images and their records (later ones are on the console); only `latest.*` is ignored |
+| `binaries/golden/` | The frozen golden image. Irreplaceable: see `binaries/README.md` | Yes (`cranium-1.5.0-0.signed.bin`) |
 | `build/` | The last build's working files, and `last-build.log` | No |
 | `build-bench/` | Test images and their builds | No |
 | `build-hil/` | Test bench logs and results | No |
@@ -103,9 +103,15 @@ Listed here only; each stays where it is. Paths are from the repository root.
 | `scripts/release/github-release.sh` | Publishes a signed image as a GitHub Release |
 | `scripts/release/verify-github-release.sh` | Checks a published release's files |
 | `scripts/release/release-lib.sh` | Checks shared by the two release scripts |
+| `scripts/release/notes.sh` | Release notes in Markdown from the commits between two refs, grouped by what each commit touched |
 | `scripts/console/open-console.sh` | Signs in to AWS and opens the console |
 | `scripts/ci/scan-tracked-files.sh` | Fails if a tracked file holds a private key or Wi-Fi secrets |
 | `scripts/ci/check-west-workspace.sh` | Checks CI's cached SDK against the pinned version |
+| `scripts/ci/local-ci.sh` | Runs the workflows' checks on this computer and sets the `local-ci` commit status (`docs/ci.md`) |
+| `scripts/ci/heavy.sh` | Runs a heavy command (a build, a whole suite) one at a time, and only when there is memory for it |
+| `scripts/docs/render-diagrams.sh` | Renders the README diagrams from `pics/src/*.html` into `pics/*.png` (needs Chrome) |
+| `scripts/tests/notes-test.sh` | Tests `scripts/release/notes.sh` against a temporary repository |
+| `scripts/tests/build-without-key-test.sh` | Tests that `scripts/firmware/build.sh --without-key` puts `binaries/` back when it stops part way |
 
 ### `tools/` (Python)
 
@@ -115,9 +121,11 @@ Listed here only; each stays where it is. Paths are from the repository root.
 | `tools/build_report.py` | What a build came to, each size against its limit; run by the firmware CI job |
 | `tools/check_image.py` | Checks a signed image before upload; run as `scripts/firmware/check-image.sh` |
 | `tools/golden.py` | Freezes the golden image, checks that everything agrees on it, and puts it back |
+| `tools/golden_promote.py` | Golden image promotion records: makes the golden key, signs a record, checks one |
 | `tools/keys.py` | Manages the firmware signing key |
 | `tools/local.py` | Where this machine keeps the project's secrets (`~/.cranium`) |
 | `tools/memfault_upload.py` | Gives Memfault a build's symbols and its signed image as a release |
+| `tools/memory_budget.py` | How much flash and RAM each image of a build has left, against its floor; run by every firmware job |
 | `tools/new_board.py` | What `scripts/board/new-board.sh` needs that bash does badly; each command also works alone |
 | `tools/provision_device.py` | Provisions a board: device ID, Wi-Fi, identity and cloud settings |
 | `tools/recover.py` | Installs an image through the bootloader's serial recovery |
@@ -129,7 +137,6 @@ Listed here only; each stays where it is. Paths are from the repository root.
 | Script | What it does |
 | --- | --- |
 | `firmware/app/flash_layout.py` | A build's flash layout, and the check that its number is right; run by every build |
-| `firmware/app/bt_only_check.py` | Checks that a Bluetooth-only image has nothing of the cloud in it; run by the build |
 | `firmware/tests/fetch-sdk-files.sh` | Fetches the few SDK files the host and Python tests read |
 | `firmware/tests/host/mutate_join.py`, `mutate_net.py`, `mutate_stuck.py` | Mutation checks: do the host tests notice when the policy is wrong? |
 | `firmware/tests/hil/run_sharded.py` | Runs one test file's tests in several processes; used by CI for `test_board.py` |
@@ -155,6 +162,7 @@ Listed here only; each stays where it is. Paths are from the repository root.
 | `cloud/web/build-bundle.mjs` | Writes the phone apps' web bundle into a folder |
 | `cloud/web/build-history.mjs` | Writes what the console's History page shows; run by `cloud/deploy.sh` |
 | `cloud/web/build-versions.mjs` | Writes `versions.json`: the console's version and the changelogs' first paragraphs |
+| `cloud/web/build-team-photos.mjs` | Writes the team's photos for the customer site's About page into `customer-team-photos.js` |
 | `cloud/dev/preview.mjs` | Local preview of the console |
 
 ### `apps/`
@@ -185,3 +193,4 @@ Listed here only; each stays where it is. Paths are from the repository root.
 | `apps/desktop/scripts/version-of.mjs` | The version a platform's build has |
 | `apps/desktop/scripts/mask-config.mjs` | For the release job: checks the app configuration and masks its values |
 | `apps/desktop/scripts/ci-setup-linux.sh` | The tools the Linux packages need on an Ubuntu runner |
+| `apps/macos/scripts/generate.sh` | Makes the Mac app's Xcode project from `apps/macos/project.yml` with XcodeGen |

@@ -4,6 +4,50 @@ One entry per version, newest first. The version is `MARKETING_VERSION` in `apps
 `CURRENT_PROJECT_VERSION` counts the versions); each is tagged `ios-v<version>` on its commit. The two phone apps keep the
 same numbers for the same features. The first paragraph of an entry is what the console's Apps page shows.
 
+## 0.9.13
+
+Nothing of the iPhone app changed but its version, which keeps the same number as the Android app: Android 0.9.13 offers STATUS's Bluetooth section in its classic Serial console (#385). The iPhone app has no serial console of its own; its pages are the console's. (build 52)
+
+## 0.9.10
+
+Nothing of the iPhone app changed but its version, which keeps the same number as the Android app: Android 0.9.10 asks which board on every connect when two DKs are on its USB cable (#348). An iPhone has no USB serial port for the pages. (build 49)
+
+## 0.9.7
+
+A page of the console or the customer site always comes with its security policy. Asked for by its file's own address (`/admin/index.html`, `/index.html`) instead of its route (`/admin`, `/`), a page came whole with no Content-Security-Policy, so markup that slipped into what a page shows could have run as script with the app's sign-in. Those addresses are now not found, as on Android. (build 46)
+
+`CraniumKit/Shell/BundleManifest.swift`: `lookup` answers no `.html` file outside a route; `ShellPolicy.headers` gives no headers (a 404) to a page without a policy. Tests: `ShellPolicyTests.noPageOfTheBundleIsServedWithoutItsPolicy`. The Mac app shares both (#333).
+
+## 0.9.6
+
+One board type (console 2.31.2 and later): the nRF5340 DK is set aside, and the pages no longer mark a board as "Bluetooth only". The console's refusal for such a board is gone from the activity log's words. (build 45)
+
+`CraniumKit/Words.swift`: `bluetooth_only` removed. The pages are the console's.
+
+## 0.9.5
+
+Vitals (console 2.31.0 and later): a new page under Monitoring shows how the boards are doing over 7, 30 or 90 days, from what they already send: the share of boards with no crash, the share of the time they were connected, the share on the newest release, restarts, connection drops and memory that ran low, by day, by board and by version. A board's vitals add its Wi-Fi signal, lowest free heap and longest uptime of the last 7 days. (build 44)
+
+`apps/shared/pages.json` lists the two pages; nothing else of the app changed. The pages are the console's.
+
+## 0.9.4
+
+Our own Issues (console 2.30.3 and later): under Crashes, a tab beside Memfault's issues lists the boards' crashes, faults and stuck restarts grouped by what went wrong, with how often, on which boards and versions, and whether one came back after a fix. The customer pages' Connect device and empty journal now say that the tracks from the Raspberry Pi are built and need firmware 1.20.1 on the board. (build 43)
+
+`CraniumKit/Sources/CraniumKit/Words.swift`: the issue routes' refusals; `CustomerWords.swift` and `App/Views/CustomerScreens.swift`: `needsFirmware` (was `notBuiltYet`), `teaserText`, `mixesWhy` and `mixesNote`, the site's words. The pages are the console's.
+
+## 0.9.3
+
+A canary's time limit (console 2.30.1 and later): the rollout dialogs and New deployment have a Canary time limit, and a rollout whose canary has not confirmed in time stops and says why. The console's refusal of a limit out of its bounds reads in the same words. In Classic mode, a New deployment of more than one board says that one board goes first and the rest once it has confirmed. (build 42)
+
+`CraniumKit/Sources/CraniumKit/Words.swift`: `invalid_canaryMinutes`; `App/Views/DeploymentsView.swift`: the Classic screen's words for more than one board, the console's. The pages are the console's.
+
+## 0.9.2
+
+Raspberry Pi images from the console (2.30.0 and later): the Firmware page lists them, deploys one to the boards wired to a Pi with what each would download, and follows each board's progress; the Devices list marks the boards with a Pi. A package is uploaded from the console's website. The activity log names the four new actions, and the console's refusals read in the same words. (build 41)
+
+`CraniumKit/Sources/CraniumKit/Words.swift`: `firmware.pi_upload`, `firmware.pi_verify`, `deployment.pi_create`, `deployment.pi_cancel` and the refusals of `handlers/pi-images.mjs`. The pages are the console's.
+
 ## 0.9.1
 
 The activity log names the two serial console commands that set a board's Bluetooth passkey, `BT_PASSKEY` and `BT_OFFLINE|NEW`, in the same words as the console (2.27.5), and the Android app's USB serial console puts them on record once the board answers OK. Never the passkey. (build 40)

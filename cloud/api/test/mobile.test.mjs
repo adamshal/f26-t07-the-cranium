@@ -12,6 +12,7 @@ import { test } from 'node:test';
 import { objectKey } from '../src/handlers/firmware.mjs';
 import { PAIRING_FRESH_MS, deviceFromShadow, pairingFromShadow } from '../src/lib/shadow.mjs';
 import { accessClaims, createTestConsole, fixture } from './fake-aws.mjs';
+import { makeCsr } from './fake-provision.mjs';
 
 const THING = 'cranium-fe5b26c0c5b1dcd7';
 const OTHER_THING = 'cranium-0123456789abcdef';
@@ -237,11 +238,18 @@ const ROUTES = [
   { route: 'GET /api/devices/{thing}', path: `/api/devices/${THING}`, status: 200, phone: true },
   { route: 'GET /api/devices/{thing}/samples', path: `/api/devices/${THING}/samples`, status: 200, phone: true },
   { route: 'GET /api/devices/{thing}/timeline', path: `/api/devices/${THING}/timeline`, status: 200, phone: true },
+  { route: 'GET /api/devices/{thing}/plays', path: `/api/devices/${THING}/plays`, status: 200, phone: true },
   // What Memfault knows (handlers/memfault.mjs): read-only, and with no Memfault token here it says so in a 200.
   { route: 'GET /api/devices/{thing}/memfault', path: `/api/devices/${THING}/memfault`, status: 200, phone: true },
   { route: 'GET /api/memfault/fleet', status: 200, phone: true },
   { route: 'GET /api/memfault/issues', status: 200, phone: true },
   { route: 'GET /api/memfault/issues/{id}', path: '/api/memfault/issues/7', status: 200, phone: true },
+  // Our own issues: an id no board has is a 404, which is still an answer to the session.
+  { route: 'GET /api/issues', status: 200, phone: true },
+  { route: 'GET /api/issues/{id}', path: '/api/issues/0123456789ab', status: 404, phone: true },
+  // Our own vitals: the fleet's, and one board's.
+  { route: 'GET /api/vitals', status: 200, phone: true },
+  { route: 'GET /api/vitals/{thing}', path: `/api/vitals/${THING}`, status: 200, phone: true },
   { route: 'GET /api/events', status: 200, phone: true },
   { route: 'GET /api/events/log', status: 200, phone: true },
   { route: 'GET /api/firmware', status: 200, phone: true },
@@ -280,6 +288,36 @@ const ROUTES = [
     status: 409,
     phone: false,
     body: { version: VERSION, things: [THING], note: '' },
+  },
+  // Raspberry Pi images (handlers/pi-images.mjs): none is stored, so each gets as far as saying so. The
+  // package itself goes from the website to S3; the apps list, deploy and follow.
+  { route: 'GET /api/pi-images', status: 200, phone: true },
+  { route: 'POST /api/pi-images', status: 422, phone: true, body: { header: '00'.repeat(512), notes: '' } },
+  {
+    route: 'POST /api/pi-images/{version}/verify',
+    path: '/api/pi-images/2026.11.24-1/verify',
+    status: 404,
+    phone: true,
+  },
+  {
+    route: 'GET /api/pi-images/{version}/estimate',
+    path: '/api/pi-images/2026.11.24-1/estimate',
+    status: 404,
+    phone: true,
+  },
+  {
+    route: 'POST /api/pi-images/{version}/deploy',
+    path: '/api/pi-images/2026.11.24-1/deploy',
+    status: 404,
+    phone: true,
+    body: { things: [THING], note: '' },
+  },
+  {
+    route: 'POST /api/pi-deployments/{id}/cancel',
+    path: '/api/pi-deployments/pi-2026-11-24-1-20261124T120000Z-beef/cancel',
+    status: 404,
+    phone: true,
+    body: { force: false },
   },
   {
     route: 'POST /api/firmware/{version}/bluetooth',
@@ -340,7 +378,7 @@ const ROUTES = [
     route: 'POST /api/devices/register',
     status: 200,
     phone: true,
-    body: { id: '00000000000000aa', board: 'nrf5340dk' },
+    body: { id: '00000000000000aa', csr: makeCsr({ commonName: 'cranium-00000000000000aa' }).pem },
   },
   // Board setup's Wi-Fi defaults: none stored in this world.
   { route: 'GET /api/setup/wifi-defaults', status: 200, phone: true },
@@ -676,7 +714,13 @@ test("every route takes the console's session; a phone app's only where the apps
       assert.equal(phone.status, entry.status, `${entry.route} with a phone app's session`);
       if (Buffer.isBuffer(console_.body)) assert.ok(console_.body.equals(phone.body), entry.route);
       else if (entry.route === 'POST /api/tokens') assert.equal(typeof phone.body.token, 'string', entry.route);
-      else assert.deepEqual(withoutRequestId(phone.body), withoutRequestId(console_.body), entry.route);
+      else if (entry.route === 'POST /api/devices/register') {
+        // A certificate is signed afresh for each request; the rest of the answer is the same.
+        const { certificatePem: theirPem, ...theirRest } = withoutRequestId(phone.body);
+        const { certificatePem: ourPem, ...ourRest } = withoutRequestId(console_.body);
+        assert.deepEqual(theirRest, ourRest, entry.route);
+        assert.deepEqual([typeof theirPem, typeof ourPem], ['string', 'string'], entry.route);
+      } else assert.deepEqual(withoutRequestId(phone.body), withoutRequestId(console_.body), entry.route);
       continue;
     }
     assert.deepEqual(

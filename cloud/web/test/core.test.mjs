@@ -1114,6 +1114,30 @@ test('names are checked before they are put into a path', async () => {
   assert.equal(calls.length, 0);
 });
 
+test('a deployment to several boards answers with its rollout, and the page is told which (console 2.30.1)', async () => {
+  const rollout = 'rol-20261124T120000Z-0a1b2c';
+  const { api, calls } = client({
+    answers: [
+      reply(201, { deployment: SOME_DEPLOYMENT, rollout: { id: rollout, stage: 'canary' } }),
+      reply(201, { deployment: SOME_DEPLOYMENT }),
+      reply(201, { deployment: SOME_DEPLOYMENT, rollout: { id: 'not a rollout' } }),
+    ],
+  });
+  const staged = await api.deploy({ version: '1.1.0+7', things: [THING, 'cranium-0123456789abcdef'] });
+  assert.equal(staged.rollout, rollout);
+  assert.equal(staged.id, SOME_DEPLOYMENT.id);
+  assert.equal((await api.deploy({ version: '1.1.0+7', things: [THING] })).rollout, undefined);
+  assert.equal((await api.deploy({ version: '1.1.0+7', things: [THING] })).rollout, undefined);
+  assert.deepEqual(JSON.parse(calls[0].options.body), {
+    version: '1.1.0+7',
+    things: [THING, 'cranium-0123456789abcdef'],
+  });
+  assert.equal(
+    core.REFUSAL_WORDS.invalid_canaryMinutes,
+    'The canary’s time limit was not a whole number of minutes from 3 to 30'
+  );
+});
+
 test('paths and bodies are what the API expects', async () => {
   const deployment = { deployment: SOME_DEPLOYMENT };
   const revokedRelease = {
@@ -1218,10 +1242,7 @@ test('what a board reports is cut down to known shapes', async () => {
     'uptime',
   ]);
   // No position, and nothing said of where it is (docs/fleet.md).
-  assert.deepEqual(
-    [bad.position, bad.location],
-    [null, { status: 'none', at: null, apCount: null, checkedAt: null, bluetoothOnly: false }]
-  );
+  assert.deepEqual([bad.position, bad.location], [null, { status: 'none', at: null, apCount: null, checkedAt: null }]);
   assert.deepEqual([bad.name, bad.stuck, bad.diag, bad.diary, bad.bt], [null, null, null, null, null]);
   assert.equal(bad.online, false);
   assert.equal(bad.lastSeen, null);
@@ -1244,7 +1265,7 @@ test('what a board reports is cut down to known shapes', async () => {
     diary: null,
     bt: null,
     position: null,
-    location: { status: 'none', at: null, apCount: null, checkedAt: null, bluetoothOnly: false },
+    location: { status: 'none', at: null, apCount: null, checkedAt: null },
   });
 
   // From firmware 1.11.4 a board reports its own name; only letters and digits, at most 32, are one.
@@ -3940,4 +3961,13 @@ test('the log says what was done with a token, and which token made a change', (
       ['The token had', 'been revoked'],
     ]
   );
+});
+
+test('a board type this console does not know, such as one on ice, shows as unknown', () => {
+  assert.equal(core.boardTypeLabel('nrf7002dk'), 'nRF7002 DK');
+  assert.equal(core.boardTypeLabel('nrf5340dk'), 'nrf5340dk (unknown type)');
+  assert.equal(core.boardTypeLabel(null), '');
+  assert.equal(core.boardTypeLabel(''), '');
+  assert.equal(core.compatibilityWords({ board: 'nrf5340dk', layout: 1 }), 'For nrf5340dk (unknown type) · layout 1');
+  assert.equal(core.compatibilityWords({ board: 'nrf7002dk' }), 'For nRF7002 DK · layout 1');
 });

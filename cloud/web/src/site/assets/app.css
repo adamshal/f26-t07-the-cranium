@@ -10042,12 +10042,6 @@ body:has(.gate) .masthead:has(.nav[hidden]) {
   overflow-wrap: anywhere;
 }
 
-/* A board without Wi-Fi among the tiles: it never connects, and that is no fault. */
-.tile.is-phone {
-  border: 1.5px dotted var(--line-strong);
-  background: none;
-}
-
 .type-releases {
   display: grid;
   gap: 14px;
@@ -12182,6 +12176,37 @@ span.glance-item:hover {
 }
 
 /*
+ * Plays (plays.js): what a board played, from its Raspberry Pi, as a table the width of the page. On a narrow
+ * screen it scrolls sideways inside its card, never the page. The track on the decks now is on the well colour,
+ * and says "Playing" in words.
+ */
+
+.plays-table-wrap {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.plays-table {
+  min-width: 40rem;
+}
+
+.plays-order,
+.plays-number,
+.plays-key,
+.plays-when {
+  white-space: nowrap;
+}
+
+.plays-order {
+  width: 2.5rem;
+  color: var(--ink-3);
+}
+
+.plays-table tr.is-playing > * {
+  background: var(--well);
+}
+
+/*
  * Compare and the version timeline (compare.js, docs/compare.md). The Devices page's tick boxes and the bar of
  * what is ticked; a board's versions as a vertical timeline, newest at the top; and the Compare page, its boards
  * side by side from 48rem wide and stacked, one card each, on a phone. Colours are the tokens, so dark mode is
@@ -13707,4 +13732,81 @@ button.back {
 .gate-offline-text strong {
   color: var(--ink);
   font-size: var(--type-body);
+}
+
+/* Raspberry Pi images (console 2.30.0): the Firmware page's part for boards wired to a Pi, and the mark of such a
+   board in the Devices list. */
+.pi-upload-form {
+  display: grid;
+  gap: 12px;
+}
+
+.pi-upload-progress {
+  display: grid;
+  gap: 6px;
+  color: var(--ink-2);
+  font-size: var(--type-small);
+}
+
+.pi-upload.is-app {
+  margin: 12px 0;
+}
+
+.pi-boards {
+  margin-top: 8px;
+}
+
+.pi-boards .pi-board {
+  display: grid;
+  grid-template-columns: minmax(7rem, max-content) minmax(0, 1fr);
+  column-gap: 12px;
+  align-items: baseline;
+}
+
+.pi-boards .pi-board .meter {
+  grid-column: 2;
+  max-width: 320px;
+  margin-top: 4px;
+}
+
+.device-pi {
+  margin: 4px 0 0;
+}
+
+.pi-option {
+  white-space: nowrap;
+}
+
+.pi-estimates li {
+  display: grid;
+  gap: 2px;
+}
+
+/* Our own issues (issues-page.js): a signature is one long word, so it may break anywhere on a phone. */
+.own-issue-sig {
+  color: var(--ink-2);
+  font-size: var(--type-small);
+  overflow-wrap: anywhere;
+}
+.own-issue-row .ui-badge {
+  flex: none;
+}
+
+/* The Crashes tabs (views.js crashTabs): two, each as wide as its words, not stretched across the page. */
+.crash-tabs .nav-link {
+  flex: 0 0 auto;
+}
+
+/* Our own vitals (vitals-page.js): the charts two to a row where there is room, one on a phone. */
+@media (min-width: 861px) {
+  .vitals-charts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.vitals-table .ui-badge {
+  flex: none;
+  white-space: nowrap;
+}
+.vitals-range {
+  flex: none;
 }

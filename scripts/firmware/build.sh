@@ -7,8 +7,8 @@
 #   scripts/firmware/build.sh --keep            the version already in firmware/app/VERSION
 #   scripts/firmware/build.sh --jobs 8          compile with that many jobs (default 4)
 #   scripts/firmware/build.sh --no-upload       build, and upload it nowhere: not to the console, not to Memfault
-#   scripts/firmware/build.sh --board nrf5340dk for that board type (docs/fleet.md): nrf7002dk (the default)
-#                                      or nrf5340dk, which has Bluetooth only
+#   scripts/firmware/build.sh --board nrf7002dk for that board type (docs/fleet.md): nrf7002dk, the default
+#                                      and the only one
 #   scripts/firmware/build.sh --keep --no-upload --without-key
 #                                      with no signing key, to set up a board (scripts/board/new-board.sh):
 #                                      the bootloader takes the team's public key, firmware/keys/fw_signing_pub.pem,
@@ -16,11 +16,15 @@
 #                                      refuses. binaries/ is left as it was. No release is ever built this way
 #   scripts/firmware/build.sh --pi              from 1.20.0, for an nrf7002dk wired to a Raspberry Pi: Pi delta
 #                                      updates and no Bluetooth (docs/pi-delta-update.md)
+#   scripts/firmware/build.sh --build-dir DIR   build in DIR instead of build/
+#   scripts/firmware/build.sh --cmake-arg ARG   pass ARG to CMake as well, as a configuration of the CI firmware
+#                                      job does (-DSB_EXTRA_CONF_FILE=no_bt_sysbuild.conf); only with --without-key,
+#                                      so a check build never becomes a release (scripts/ci/local-ci.sh)
 #
 # Each build starts clean, and stores binaries/cranium-<version>-0.signed.bin, along with
 # binaries/latest.signed.bin and binaries/latest.json. For a board type other than nrf7002dk the type
-# is in the names, as binaries/cranium-nrf5340dk-<version>-0.signed.bin and latest-nrf5340dk.*, and it
-# builds in build-nrf5340dk/. From 1.13.0 the image says its board type and flash layout in protected
+# is in the names, as binaries/cranium-<type>-<version>-0.signed.bin and latest-<type>.* (tools/store_binary.py).
+# From 1.13.0 the image says its board type and flash layout in protected
 # TLVs (firmware/README.md, "Board type and compatibility"): this reads them back with
 # tools/check_image.py, stops if they are missing or not this build's, and writes them into both
 # records as "board" and "layout". It then checks the image's signature with the same code the console
@@ -30,7 +34,7 @@
 # binaries/. A version can be uploaded only once, which is why each build takes a new one. Exit status
 # 3: built, but the upload failed. From 1.14.0 an nRF7002 DK's build also gives Memfault its symbols
 # and the image as a release (tools/memfault_upload.py, docs/memfault.md), when ~/.cranium has a
-# Memfault token. An nRF5340 DK has no Memfault: it has no AWS IoT to send it over.
+# Memfault token.
 #
 # The next version is one above the highest in firmware/app/VERSION, binaries/ and ota-demo/, of any
 # board type: one version is one image, and a build for another type takes the next number
@@ -56,7 +60,7 @@ die() {
 }
 
 usage() {
-  sed -n '3,33p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '3,37p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 field() {
@@ -100,14 +104,26 @@ upload=true
 without_key=false
 version=""
 board_type=nrf7002dk
+build_dir=""
+cmake_args=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --keep) keep=true ;;
+    --build-dir)
+      [ $# -ge 2 ] || die "--build-dir needs a folder"
+      build_dir="$2"
+      shift
+      ;;
+    --cmake-arg)
+      [ $# -ge 2 ] || die "--cmake-arg needs an argument, for example -DSB_EXTRA_CONF_FILE=no_bt_sysbuild.conf"
+      cmake_args+=("$2")
+      shift
+      ;;
     --no-upload) upload=false ;;
     --without-key) without_key=true ;;
     --pi) pi=true ;;
     --board)
-      [ $# -ge 2 ] || die "--board needs a board type: nrf7002dk or nrf5340dk"
+      [ $# -ge 2 ] || die "--board needs a board type: nrf7002dk"
       board_type="$2"
       shift
       ;;
@@ -151,14 +167,12 @@ case "$board_type" in
     name_prefix=cranium-
     latest=latest
     ;;
-  nrf5340dk)
-    BOARD=nrf5340dk/nrf5340/cpuapp/ns
-    BUILD_DIR="$REPO_DIR/build-nrf5340dk"
-    name_prefix=cranium-nrf5340dk-
-    latest='latest-nrf5340dk'
-    ;;
-  *) die "--board takes nrf7002dk or nrf5340dk, not $board_type" ;;
+  *) die "--board takes nrf7002dk, not $board_type" ;;
 esac
+if [ -n "$build_dir" ]; then
+  mkdir -p "$build_dir" || die "the folder $build_dir could not be made"
+  BUILD_DIR="$(cd "$build_dir" && pwd)"
+fi
 [ -n "$version" ] && [ "$keep" = true ] && die "use --keep or --version, not both"
 if [ -n "$version" ] && ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   die "--version must look like 1.8.0, not $version"
@@ -171,6 +185,8 @@ if [ "$without_key" = true ]; then
   [ "$keep" = true ] && [ "$upload" = false ] && [ -z "$version" ] \
     || die "--without-key builds no release: use it with --keep --no-upload"
 else
+  [ "${#cmake_args[@]}" -eq 0 ] \
+    || die "--cmake-arg builds a check image, never a release: use it with --keep --no-upload --without-key"
   [ -f "$KEY" ] || die "the signing key was not found at $KEY" \
     "See secrets/README.md. An image signed with another key will not install on a board." \
     "To set up a board without it: --keep --no-upload --without-key (scripts/board/new-board.sh does)."
@@ -183,6 +199,13 @@ built=false
 finish() {
   # A build that failed has used no number.
   [ "$built" = true ] || cat "$version_before" > "$VERSION_FILE"
+  # A build without the key puts binaries/ back as it was, also when it stops part way: a failed check or
+  # Ctrl-C after the build stored its image would otherwise leave a throwaway-signed latest.signed.bin, and
+  # store_binary.py's pruning could have removed an older image. Only from a complete copy.
+  if [ "$without_key" = true ] && [ -f "$work/binaries.complete" ]; then
+    find "$REPO_DIR/binaries" -maxdepth 1 -type f -exec rm -f {} +
+    find "$work/binaries" -maxdepth 1 -type f -exec cp -p {} "$REPO_DIR/binaries/" \;
+  fi
   rm -rf "$work"
 }
 trap finish EXIT
@@ -222,11 +245,13 @@ open(sys.argv[1], "wb").write(key.private_bytes(serialization.Encoding.PEM, seri
   # Every file at the top of binaries/: the build adds its image and prunes old ones (tools/store_binary.py).
   mkdir -p "$work/binaries"
   find "$REPO_DIR/binaries" -maxdepth 1 -type f -exec cp -p {} "$work/binaries/" \;
+  touch "$work/binaries.complete"
   echo "No signing key: the bootloader takes the team's public key, and the application a throwaway key."
 fi
 echo "Building firmware $expected for the $board_type with $jobs jobs. This takes a minute or two."
 if ! (cd "$NCS_DIR" && nice -n 5 west build -p always -d "$BUILD_DIR" -b "$BOARD" \
-    --sysbuild "$REPO_DIR/firmware/app" -- ${key_args[@]+"${key_args[@]}"} ${pi_args[@]+"${pi_args[@]}"} ) > "$log" 2>&1; then
+    --sysbuild "$REPO_DIR/firmware/app" -- ${key_args[@]+"${key_args[@]}"} ${pi_args[@]+"${pi_args[@]}"} \
+    ${cmake_args[@]+"${cmake_args[@]}"} ) > "$log" 2>&1; then
   mkdir -p "$BUILD_DIR"
   cp "$log" "$BUILD_DIR/last-build.log"
   grep -E "error:|FATAL_ERROR|CMake Error" "$log" | head -10 >&2 || true
@@ -347,10 +372,9 @@ fi
 # From 1.14.0 (docs/memfault.md): the ELF's symbols, without which Memfault cannot read a coredump of
 # this image, and the image as a release there. Only with an organization token and the project's
 # slugs; without them it says so in one line. A failure here leaves the console's upload as it is.
-# An nRF5340 DK's image has no Memfault in it.
 if [ "$board_type" = nrf7002dk ]; then
   echo
-  if ! python3 -I "$REPO_DIR/tools/memfault_upload.py" --build "$REPO_DIR/build"; then
+  if ! python3 -I "$REPO_DIR/tools/memfault_upload.py" --build "$BUILD_DIR"; then
     echo "warning: Memfault did not get all of this build: see above. Run tools/memfault_upload.py --build build" \
       "again while build/ holds it." >&2
   fi

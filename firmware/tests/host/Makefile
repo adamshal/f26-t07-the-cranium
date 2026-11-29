@@ -16,7 +16,7 @@ BUILD := build
 CC ?= cc
 SANITIZE := -fsanitize=address,undefined -fno-sanitize-recover=undefined
 # The firmware's sources are in folders under src/, each on the include path, as in its CMakeLists.txt.
-SRC_DIRS := $(SRC) $(addprefix $(SRC)/,bt bt_only cloud mflt ota pi policy)
+SRC_DIRS := $(SRC) $(addprefix $(SRC)/,bt cloud mflt ota pi policy)
 CFLAGS := -std=c11 -O1 -g $(SANITIZE) $(addprefix -I,$(SRC_DIRS)) -Istubs -I$(CJSON_DIR)
 WARNINGS := -Wall -Wextra -Werror
 
@@ -41,10 +41,10 @@ test: $(BUILD)/host_tests $(BUILD)/console_tests $(BUILD)/console_output_tests $
 		$(BUILD)/console_sim_fault $(BUILD)/cloud_tests $(BUILD)/cloud_events_tests \
 		$(BUILD)/command_tests $(BUILD)/location_tests $(BUILD)/location_bt_tests $(BUILD)/image_compat_tests \
 		$(BUILD)/command_mflt_tests $(BUILD)/mflt_link_tests $(BUILD)/reset_cause_tests \
-		$(BUILD)/bt_passkey_policy_tests $(BUILD)/bt_passkey_tests \
-		$(BUILD)/bt_only_tests $(BUILD)/bt_only_ota_tests $(BUILD)/console_bt_only_tests \
-		$(BUILD)/bt_only_leds_tests $(BUILD)/sessions_tests $(BUILD)/bt_offline_tests $(BUILD)/golden_record_tests \
-		$(BUILD)/pi_rx_tests
+		$(BUILD)/bt_passkey_policy_tests $(BUILD)/bt_passkey_tests $(BUILD)/bt_ota_passkey_tests \
+		$(BUILD)/console_bt_offline_tests $(BUILD)/console_more_sections_tests $(BUILD)/sessions_tests \
+		$(BUILD)/bt_offline_tests $(BUILD)/golden_record_tests \
+		$(BUILD)/golden_promote_tests $(BUILD)/golden_promote_bt_tests $(BUILD)/pi_rx_tests
 	./$(BUILD)/host_tests
 	./$(BUILD)/console_tests
 	./$(BUILD)/console_output_tests
@@ -52,6 +52,8 @@ test: $(BUILD)/host_tests $(BUILD)/console_tests $(BUILD)/console_output_tests $
 	./$(BUILD)/ui_tests
 	./$(BUILD)/golden_policy_tests
 	./$(BUILD)/golden_record_tests
+	./$(BUILD)/golden_promote_tests
+	./$(BUILD)/golden_promote_bt_tests
 	./$(BUILD)/bt_ota_policy_tests
 	./$(BUILD)/bt_status_tests
 	./$(BUILD)/bt_offline_tests
@@ -79,10 +81,9 @@ test: $(BUILD)/host_tests $(BUILD)/console_tests $(BUILD)/console_output_tests $
 	./$(BUILD)/reset_cause_tests
 	./$(BUILD)/bt_passkey_policy_tests
 	./$(BUILD)/bt_passkey_tests
-	./$(BUILD)/bt_only_tests
-	./$(BUILD)/bt_only_ota_tests
-	./$(BUILD)/console_bt_only_tests
-	./$(BUILD)/bt_only_leds_tests
+	./$(BUILD)/bt_ota_passkey_tests
+	./$(BUILD)/console_bt_offline_tests
+	./$(BUILD)/console_more_sections_tests
 	./$(BUILD)/sessions_tests
 	./$(BUILD)/pi_rx_tests
 	./$(BUILD)/pi_delta_tests
@@ -302,6 +303,25 @@ $(BUILD)/golden_record_tests: test_golden_record.c $(GOLDEN_SRC)/golden_record.c
 	$(CC) $(CFLAGS) $(WARNINGS) -I$(GOLDEN_SRC) -o $@ test_golden_record.c $(GOLDEN_SRC)/golden_record.c \
 		$(SRC)/policy/golden_job_policy.c $(SRC)/ota/ota_job.c $(SRC)/ota/version.c $(BUILD)/cJSON.o -lm
 
+# Golden image promotion as the board takes it: src/ota/ota.c and src/ota/golden_promote.c together,
+# on a fake of the two golden sectors of the external flash (stubs/golden), the bootloader and the cloud.
+# The second is the same with CONFIG_APP_BT_OTA, as the nRF7002 DK ships: Bluetooth windows through
+# ota.c's ota_bt_enter() and ota_bt_leave().
+GOLDEN_PROMOTE_DEPS := test_golden_promote.c $(SRC)/ota/golden_promote.c $(SRC)/ota/golden_promote.h \
+		$(SRC)/ota/ota.c $(SRC)/ota/ota.h $(SRC)/ota/ota_job.c $(SRC)/ota/ota_outcome.c $(SRC)/ota/version.c \
+		$(SRC)/ota/image_compat.c $(SRC)/policy/golden_job_policy.c $(GOLDEN_SRC)/golden_record.c \
+		stubs/golden/zephyr/drivers/flash.h stubs/host_ota.h $(BUILD)/cJSON.o
+GOLDEN_PROMOTE_SOURCES := test_golden_promote.c $(GOLDEN_SRC)/golden_record.c $(SRC)/policy/golden_job_policy.c \
+		$(SRC)/ota/ota_job.c $(SRC)/ota/ota_outcome.c $(SRC)/ota/version.c $(SRC)/ota/image_compat.c $(BUILD)/cJSON.o
+$(BUILD)/golden_promote_tests: $(GOLDEN_PROMOTE_DEPS)
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(WARNINGS) $(COMPAT_DEFINES) -Istubs/golden -I$(GOLDEN_SRC) -o $@ $(GOLDEN_PROMOTE_SOURCES) -lm
+
+$(BUILD)/golden_promote_bt_tests: $(GOLDEN_PROMOTE_DEPS) $(SRC)/bt/bt_ota.h
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(WARNINGS) $(COMPAT_DEFINES) $(BT_DEFINES) -Istubs/golden -I$(GOLDEN_SRC) -o $@ \
+		$(GOLDEN_PROMOTE_SOURCES) -lm
+
 # Firmware update over Bluetooth: what it is allowed to do, then src/bt/bt_ota.c on a fake of the
 # Bluetooth host, MCUmgr and the bootloader's API. The last three are the same tests as above
 # with CONFIG_APP_BT_OTA on, which is off everywhere else, to show what it changes there.
@@ -370,48 +390,47 @@ $(BUILD)/ui_bt_tests: test_ui.c $(SRC)/ui.c $(SRC)/ui.h $(SRC)/app_events.h
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(WARNINGS) -DCONFIG_APP_LOG_LEVEL=0 $(BT_DEFINES) -o $@ test_ui.c
 
-# A board with Bluetooth only (CONFIG_APP_BT_ONLY): the nRF5340 DK. Which board an image is for, the
-# board's own passkey and its policy, the status a phone reads, bt_ota.c and bt_only_ota.c with no cloud
-# at all, the console's commands there, and LED3 and LED4.
-BT_ONLY_DEFINES := -DCONFIG_APP_BT_OTA=1 -DCONFIG_APP_BT_ONLY=1 -DCONFIG_APP_BT_STATIC_PASSKEY=1 \
+# A board's own passkey (CONFIG_APP_BT_STATIC_PASSKEY, which offline mode selects) and its policy.
+PASSKEY_DEFINES := -DCONFIG_APP_BT_OTA=1 -DCONFIG_APP_BT_STATIC_PASSKEY=1 \
 	-DCONFIG_APP_BT_PASSKEY_FAILURE_BUDGET=3 -DCONFIG_BT_DEVICE_NAME=\"Cranium\"
-CONSOLE_BT_ONLY_DEFINES := $(filter-out -DCONFIG_APP_LOCATION=1,$(subst \"nrf7002dk\",\"nrf5340dk\",$(CONSOLE_DEFINES))) \
-	$(BT_ONLY_DEFINES) -DCONFIG_APP_BT_OFFLINE=1
 
 $(BUILD)/bt_passkey_policy_tests: test_bt_passkey_policy.c $(SRC)/policy/bt_passkey_policy.c $(SRC)/policy/bt_passkey_policy.h
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(WARNINGS) -o $@ test_bt_passkey_policy.c $(SRC)/policy/bt_passkey_policy.c
 
+# bt_ota.c as every nRF7002 DK has it: offline mode selects the board's own passkey. test_bt_ota_passkey.c
+# includes test_bt_ota.c and runs all of it in this build, then the tests of the passkey.
+$(BUILD)/bt_ota_passkey_tests: test_bt_ota_passkey.c test_bt_ota.c $(SRC)/bt/bt_ota.c $(SRC)/bt/bt_ota.h $(SRC)/bt/bt_passkey.h \
+		$(SRC)/policy/bt_ota_policy.c $(SRC)/policy/bt_ota_policy.h $(SRC)/policy/bt_passkey_policy.c $(SRC)/bt/bt_status.c \
+		$(SRC)/ota/ota_job.c $(SRC)/ota/ota_outcome.c $(SRC)/ota/version.c $(SRC)/ota/image_compat.c $(SRC)/ota/image_compat.h \
+		stubs/host_bt.h stubs/zephyr/kernel.h $(BUILD)/cJSON.o
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(WARNINGS) $(COMPAT_DEFINES) -o $@ test_bt_ota_passkey.c $(SRC)/policy/bt_ota_policy.c \
+		$(SRC)/policy/bt_passkey_policy.c $(SRC)/bt/bt_status.c $(SRC)/ota/ota_job.c $(SRC)/ota/ota_outcome.c \
+		$(SRC)/ota/version.c $(SRC)/ota/image_compat.c $(BUILD)/cJSON.o -lm
+
+# The console as every nRF7002 DK has it, with offline mode and the board's own passkey: BT_PASSKEY,
+# BT_OFFLINE|NEW, STATUS|bluetooth, HELP and a factory reset, against a fake of bt_passkey.c. The test
+# includes console_cmd.c, to get at HELP's row.
+$(BUILD)/console_bt_offline_tests: test_console_bt_offline.c $(CONSOLE_SOURCES) $(SRC)/policy/bt_passkey_policy.c \
+		$(BUILD)/base64.o $(CONSOLE_HEADERS)
+	$(CC) $(CFLAGS) $(WARNINGS) $(CONSOLE_DEFINES) $(PASSKEY_DEFINES) -DCONFIG_APP_BT_OFFLINE=1 -o $@ \
+		$(filter-out %.h $(SRC)/console_cmd.c,$^)
+
+# The same with two STATUS sections more than the nRF7002 DK has (MORE_STATUS_SECTIONS), whose list
+# no longer fits in the 48 bytes cmd_status() had up to 1.19.6: under the address sanitizer, that
+# wrote past the end of them.
+$(BUILD)/console_more_sections_tests: test_console_bt_offline.c $(CONSOLE_SOURCES) \
+		$(SRC)/policy/bt_passkey_policy.c $(BUILD)/base64.o $(CONSOLE_HEADERS)
+	$(CC) $(CFLAGS) $(WARNINGS) $(CONSOLE_DEFINES) $(PASSKEY_DEFINES) -DCONFIG_APP_BT_OFFLINE=1 \
+		-DMORE_STATUS_SECTIONS=1 -o $@ $(filter-out %.h $(SRC)/console_cmd.c,$^)
+
 # bt_passkey.c, included by its test to get at its state, against a fake of TF-M's protected storage.
 $(BUILD)/bt_passkey_tests: test_bt_passkey.c $(SRC)/bt/bt_passkey.c $(SRC)/bt/bt_passkey.h $(SRC)/policy/bt_passkey_policy.c \
 		stubs/psa/protected_storage.h
 	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(WARNINGS) -DCONFIG_APP_LOG_LEVEL=0 $(BT_ONLY_DEFINES) -o $@ test_bt_passkey.c \
+	$(CC) $(CFLAGS) $(WARNINGS) -DCONFIG_APP_LOG_LEVEL=0 $(PASSKEY_DEFINES) -o $@ test_bt_passkey.c \
 		$(SRC)/policy/bt_passkey_policy.c
-
-# test_bt_only.c includes test_bt_ota.c, and runs its tests that are not about the cloud on this board:
-# the others are left there unused.
-$(BUILD)/bt_only_tests: test_bt_only.c test_bt_ota.c $(SRC)/bt/bt_ota.c $(SRC)/bt/bt_ota.h $(SRC)/policy/bt_ota_policy.c $(SRC)/policy/bt_passkey_policy.c \
-		$(SRC)/bt/bt_status.c $(SRC)/ota/ota_outcome.c $(SRC)/ota/image_compat.c $(SRC)/ota/version.c stubs/host_bt.h
-	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(WARNINGS) -Wno-unused-function -DCONFIG_APP_BT_ONLY=1 -o $@ test_bt_only.c $(SRC)/policy/bt_ota_policy.c \
-		$(SRC)/policy/bt_passkey_policy.c \
-		$(SRC)/bt/bt_status.c $(SRC)/ota/ota_outcome.c $(SRC)/ota/image_compat.c $(SRC)/ota/version.c
-
-# bt_only_ota.c and health.c, included by their test: the trial, kept by a person or reverted by the deadline.
-$(BUILD)/bt_only_ota_tests: test_bt_only_ota.c $(SRC)/bt_only/bt_only_ota.c $(SRC)/health.c $(SRC)/ota/ota.h stubs/host_bt.h \
-		stubs/zephyr/drivers/watchdog.h
-	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(WARNINGS) -DCONFIG_APP_LOG_LEVEL=0 $(BT_ONLY_DEFINES) -o $@ test_bt_only_ota.c
-
-$(BUILD)/console_bt_only_tests: test_console_bt_only.c $(CONSOLE_SOURCES) $(SRC)/policy/bt_passkey_policy.c $(BUILD)/base64.o \
-		$(CONSOLE_HEADERS)
-	$(CC) $(CFLAGS) $(WARNINGS) $(CONSOLE_BT_ONLY_DEFINES) -o $@ $(filter-out %.h,$^)
-
-# LED3 and LED4, included by their test to get at the pattern they show.
-$(BUILD)/bt_only_leds_tests: test_bt_only_leds.c $(SRC)/bt_only/bt_only_leds.c $(SRC)/bt_only/bt_only.h
-	@mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) $(WARNINGS) -DCONFIG_APP_LOG_LEVEL=0 $(BT_ONLY_DEFINES) -o $@ test_bt_only_leds.c
 
 # When a board that is stuck gets restarted, and when a join may start. tests/host/mutate_stuck.py,
 # mutate_join.py and mutate_net.py show that these tests notice when a policy, or what net.c tells

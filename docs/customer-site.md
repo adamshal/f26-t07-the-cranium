@@ -20,8 +20,8 @@ Below, `example.com` stands for the customer site's name, so that the steps fit 
 | `https://example.com/` | anybody | The site's own front page: what Cranium is, what an account shows, how updates work, what is coming, where the project stands. Plain HTML, readable without JavaScript |
 | `#/sign-in` | everybody | One form: e-mail and password; then the code of an authenticator app, in six boxes, when the account asks for one (a team account always); a new password at a customer's first sign-in. A team account lands in admin mode at `/admin` |
 | `#/forgot` | everybody | A password reset with a code e-mailed by Cognito |
-| `#/overview` | a customer | The mixes as the mockup has them (the card "After the last track", four figures, the last set with its shape and tracks, On repeat, a moment to come back to), then the boards: four figures, the boards with each one's health and week of restarts, and what they did in the last week |
-| `#/overview` | an admin | Who is signed in, and **Open admin mode** |
+| `#/overview` | a customer | The boards first (console 2.31.1): each with its label and its own name, its health in a sentence and its week of restarts by day and in words, what they did in the last week, and four figures; then the mixes as the mockup has them (the card "After the last track", four figures, the last set with its shape and tracks, On repeat, a moment to come back to) |
+| `#/overview` | an admin | Who is signed in, and **Open admin mode**; then the mixes |
 | `#/devices`, `#/devices/<id>` | a customer | The boards as a table, each with a health dot; one board's health this week (a sentence and its restarts by day), state, firmware, last report, update, Wi-Fi signal, uptime and the last 30 days of what it did |
 | `#/mixes/<tab>` | signed in | Sessions, Transitions, Track library, Your listening, Saved moments, of the demo or of the customer's own journal (below) |
 | `#/sessions/<id>` | signed in | One session: its shape on the two decks, every track, its transitions, Export set, and Remove for one of the journal |
@@ -31,12 +31,18 @@ Below, `example.com` stands for the customer site's name, so that the steps fit 
 | `https://example.com/admin` | the team | **Admin mode**: the firmware console itself, with a way back ("Leave admin mode") |
 | `https://www.example.com/...` | anybody | Sent to `https://example.com/` (or `/admin`), so that there is one origin |
 
-The pages follow the mockup the owner chose, in the console's colours for light and dark: a dark sidebar of the
-workspace (Overview, Sessions, Transitions, Track library, Your listening, Saved moments with how many are kept) and of the boards
-(Devices, Account, Help, About), with "Your deck, a little more connected" and Connect your board at its foot; a top bar with
-how many boards are online, Export, and **Connect device**; each page's title with the range (all time, 7 or 30 days)
-and **Import session**; and the switch between **Explore demo** and **My journal**. At 390 px the sidebar gives way to
-a bar of five sections at the foot (Overview, Sessions, Transitions, Library, Devices), and Account is in the top bar.
+The pages follow the mockup the owner chose, in the console's colours for light and dark, on the console's grouped
+canvas with its shared cards (console 2.31.1, #122): a dark sidebar in three groups, Your Cranium (Overview, Devices),
+Your mixes (Sessions, Transitions, Track library, Your listening, Saved moments with how many are kept) and Your account
+(Account, Help, About), with "Your deck, a little more connected" and Connect your board at its foot; a top bar with
+how many boards are online, Export, and **Connect device**; each page of mixes' title with the range (all time, 7 or 30
+days) and **Import session**, which the Overview has over its mixes; and the switch between **Explore demo** and **My
+journal**. Up to 860 px the sidebar gives way to a floating tab bar of five sections (Overview, Devices, Sessions,
+Transitions, Library), and Account is in the top bar. As the console's from 2.28.0, the bar is glass, a pill a gap in
+from the sides and the foot, concentric with an iPhone 17 Pro's 55 pt corners (24 px in, radius 31; in a browser 12 px
+in), the current tab a pill inside it, and the page runs on under it; a dialog on a phone is a sheet 8 px in with the
+screen's corners, radius 47. Words are 13 px or more, tables 14 px; a board is named by its label first and its own
+name second.
 About and Help are also in the foot of every page, the home page's top bar and foot, and the sign-in page.
 Every field has a label, every state has a word or an icon as well as a colour, and focus moves to each page's heading.
 
@@ -65,9 +71,12 @@ The photo's alt text is the person's name. Nothing else about a person is on the
 
 ### The mixes: the demo, and the customer's own journal
 
-The mockup is a DJ journal: sessions, transitions, a track library and saved moments, synced from the board. Cranium's
-boards do not report what is played yet: that needs the Raspberry Pi to record what Mixxx plays and the board to pass it
-on, and neither is built. So the mixes come from two places (`customer-mixes.js`, its pages in `customer-mix-views.js`):
+The mockup is a DJ journal: sessions, transitions, a track library and saved moments, synced from the board. The mixes
+come first from the board itself, once it has sent a session (`GET /api/c/sessions`, console 2.23.0, plays from 2.29.0:
+[customer-data.md](customer-data.md)). The page then says "From your board", with what is playing now, and has no demo
+or journal switch. No board sends plays from `main` yet: that needs firmware 1.20.1 (in review, draft PR #322) and the
+Pi's link to the board (#58). Until a board has sent something, the mixes come from two places (`customer-mixes.js`, its
+pages in `customer-mix-views.js`):
 
 - **Explore demo**: three made-up sessions of made-up tracks, dated from today so that the ranges show something. Every
   page that shows them says so ("Made-up sessions, to show what this will be"), and each card has a Demo tag.
@@ -78,7 +87,7 @@ on, and neither is built. So the mixes come from two places (`customer-mixes.js`
   checked and cut to size, and a session imported again replaces itself. The journal is empty until a file is imported,
   and says why. In the phone app the page's storage may not last: the journal is then kept while the page is open.
 
-What each page works out, the same for both:
+What each page works out, the same for all three:
 
 | Page | What |
 | --- | --- |
@@ -91,8 +100,9 @@ What each page works out, the same for both:
 
 Export (the top bar) backs the journal up as JSON, which Import brings back, or writes every track as a CSV, where a
 cell that starts like a formula starts with a quote instead. In the app, a file goes to the phone's share sheet.
-**Connect device** says what is built (the board's reports and its updates) and what is not (the Pi and the board passing
-on what is played), how many boards are online, and offers Import and a sample file instead. Nothing rates a blend: an
+**Connect device** says what is built: the board's reports and its updates, and the Pi's tracks passed on by the board
+(Plays, console 2.29.0), which need firmware 1.20.1 on the board, still in review (draft PR #322). It says what a board sends (each track's title,
+artist, BPM, key and when it played), how many boards are online, and offers Import and a sample file meanwhile. Nothing rates a blend: an
 overlap is only how long two tracks played at once.
 
 Also not built: a board's **location** (the fleet work's location by Wi-Fi, `docs/fleet.md`; the page says "Not reported"),
@@ -215,9 +225,10 @@ console's own text, a job id, an error string, a MAC address, memory figures or 
 ## Board health
 
 Every board a customer sees has a health line in plain words, a dot (green for running normally, amber for attention,
-an empty ring for offline) and a strip of the last seven days with its restarts by day, the unexpected ones in amber.
-The Overview shows the line and the strip under each board, the Devices table the dot and the line, and a board's page
-a "This week" card. The customer API works it out (`cloud/api/src/customer/health.mjs`) from the restart, firmware and
+an empty ring for offline) and a strip of the last seven days with its restarts by day, the unexpected ones in amber,
+said beside it in words ("No restarts this week", "3 restarts this week: 2 unexpected"; `restartSummary` in
+`customer-core.js`, console 2.31.1). The Overview shows the line, the strip and its words under each board, before the
+mixes; the Devices table the dot and the line, and a board's page a "This week" card. The customer API works it out (`cloud/api/src/customer/health.mjs`) from the restart, firmware and
 update events of the last 7 days, which its role already reads; it reads them at most once a minute per board, while
 offline comes from the shadow at every request. Restarts are only expected or unexpected: no fault name, reset cause,
 coredump or stack reaches a customer ([customer-data.md](customer-data.md#board-health)). The phone apps' customer mode

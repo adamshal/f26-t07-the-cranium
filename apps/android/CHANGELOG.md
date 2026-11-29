@@ -4,6 +4,54 @@ One entry per version, newest first. The version is `craniumVersionName` in `app
 `craniumVersionCode` counts the versions); each is tagged `android-v<version>` on its commit. The two phone apps keep the
 same numbers for the same features. The first paragraph of an entry is what the console's Apps page shows.
 
+## 0.9.13
+
+The classic screens' Serial console offers STATUS's Bluetooth section in its form, between certs and update, as firmware 1.19.4 lists it: device, wifi, cloud, certs, bluetooth and update. Before, the form offered only the other five, and the Bluetooth section could only be typed. (versionCode 50)
+
+`core/Serial.kt`: `SECTION_FIELD` takes `bluetooth`. Test: `SerialRulesTest` reads `status_sections` in `firmware/app/src/console_cmd.c` and checks the form's sections against it, in its order (#385, the app's side of #327).
+
+## 0.9.10
+
+Board setup and the Serial console with two DKs on the phone's USB cable (a hub): the app now asks which board on every connect, listing the J-Links by product name and serial number, Board setup's second port included. Before, it always took the J-Link Android numbered first, so setting up board B could write the golden image, seal or firmware to board A, and after a replug the next connect could go to the other board. While the page has a port of one board open, another board is refused as busy. The classic screens' Serial console asks the same way, and its "Try the other port" stays on the board that was open. With one board, nothing changed: Android asks once if the app may use it. (versionCode 47)
+
+`shell/ShellUsb.kt`: every `usb.open` with more than one J-Link asks (`UsbChooser`, the dialog in `ShellScreen`) after Android's permission question for each, so the serial numbers show; a refused or cancelled choice is `cancelled`, a page left while asking opens nothing, and bytes from a line closed before never reach a port opened again under its number. `shell/AndroidUsbPorts.kt`: lists every J-Link and opens only the chosen one (its address and serial number), and a J-Link that comes off the cable closes only its own ports. `usb/UsbConsole.kt` (the classic Serial console): Connect asks which J-Link through `usb/ProbeChoice.kt` and opens only that one, and a J-Link gone from the cable is not replaced by another. Tests: `ShellUsbTest`, two fake J-Links; `ProbeChoiceTest` (#348).
+
+## 0.9.7
+
+A page of the console or the customer site always comes with its security policy. Android already answered a page's file by its own address (`/admin/index.html`, `/index.html`) with not found, so its pages never came without their Content-Security-Policy; the iPhone app now does the same. (versionCode 44)
+
+Nothing of the app changed but its version and a test: `ShellServeTest` asks for every route and every file of a bundle by its own path and checks that each page it serves carries its route's policy (#333).
+
+## 0.9.6
+
+One board type (console 2.31.2 and later): the nRF5340 DK is set aside, and the pages no longer mark a board as "Bluetooth only". The console's refusal for such a board is gone from the activity log's words. (versionCode 43)
+
+`core/Audit.kt`: `bluetooth_only` and the nRF5340 DK's board label removed. The pages are the console's.
+
+## 0.9.5
+
+Vitals (console 2.31.0 and later): a new page under Monitoring shows how the boards are doing over 7, 30 or 90 days, from what they already send: the share of boards with no crash, the share of the time they were connected, the share on the newest release, restarts, connection drops and memory that ran low, by day, by board and by version. A board's vitals add its Wi-Fi signal, lowest free heap and longest uptime of the last 7 days. (versionCode 42)
+
+`apps/shared/pages.json` lists the two pages; nothing else of the app changed. The pages are the console's.
+
+## 0.9.4
+
+Our own Issues (console 2.30.3 and later): under Crashes, a tab beside Memfault's issues lists the boards' crashes, faults and stuck restarts grouped by what went wrong, with how often, on which boards and versions, and whether one came back after a fix. The customer pages' Connect device and empty journal now say that the tracks from the Raspberry Pi are built and need firmware 1.20.1 on the board. (versionCode 41)
+
+`core/Audit.kt`: the issue routes' refusals; `core/CustomerText.kt` and `ui/CustomerScreens.kt`: `NEEDS_FIRMWARE` (was `NOT_BUILT`), `TEASER_TEXT`, `WHY_EMPTY` and `MIXES_NOTE`, the site's words. The pages are the console's.
+
+## 0.9.3
+
+A canary's time limit (console 2.30.1 and later): the rollout dialogs and New deployment have a Canary time limit, and a rollout whose canary has not confirmed in time stops and says why. The console's refusal of a limit out of its bounds reads in the same words. In Classic mode, a New deployment of more than one board says that one board goes first and the rest once it has confirmed. (versionCode 40)
+
+`core/Audit.kt`: `invalid_canaryMinutes`; `ui/ConsoleViewModel.kt`: the Classic screen's words for more than one board, the console's. The pages are the console's.
+
+## 0.9.2
+
+Raspberry Pi images from the console (2.30.0 and later): the Firmware page lists them, deploys one to the boards wired to a Pi with what each would download, and follows each board's progress; the Devices list marks the boards with a Pi. A package is uploaded from the console's website. The activity log names the four new actions, and the console's refusals read in the same words. (versionCode 39)
+
+`core/Audit.kt`: `firmware.pi_upload`, `firmware.pi_verify`, `deployment.pi_create`, `deployment.pi_cancel` and the refusals of `handlers/pi-images.mjs`. `WebsiteListsTest` counts 68 actions. The pages are the console's.
+
 ## 0.9.1
 
 The activity log names the two serial console commands that set a board's Bluetooth passkey, `BT_PASSKEY` and `BT_OFFLINE|NEW`, in the same words as the console (2.27.5), and the Android app's USB serial console puts them on record once the board answers OK. Never the passkey. (versionCode 38)

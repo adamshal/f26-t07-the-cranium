@@ -12,8 +12,7 @@
  *    its health gate, and why it stopped, with the board and the Memfault issue when the gate stopped it;
  *  - on the Overview, the fleet's health: versions by type, the last week's updates, and the boards
  *    that need looking at;
- *  - on the Devices page, each board's type and groups, "Bluetooth only" for a board without Wi-Fi
- *    with its version as a phone last saw it, the board types and the groups;
+ *  - on the Devices page, each board's type and groups, the board types and the groups;
  *  - on the Deployments page, every staged rollout, and the buttons for "Update everything" and
  *    "Roll back to last good".
  *
@@ -72,7 +71,6 @@ const FLEET_REFRESH_MS = 30_000;
 const ROLLOUT_REFRESH_MS = 5_000;
 const ATTENTION_SHOWN = 6;
 const LEFT_OUT_REASONS = Object.freeze({
-  bluetooth_only: 'Bluetooth only',
   other_type: 'Another type',
   other_layout: 'Another layout',
   current: 'Already current',
@@ -200,7 +198,6 @@ function readBoard(raw) {
     typeFrom: words(item.typeFrom, 16),
     layout: layout(item.layout),
     layoutFrom: words(item.layoutFrom, 16),
-    bluetoothOnly: item.bluetoothOnly === true,
     online: item.online === true,
     lastSeen: iso(item.lastSeen),
     version: version(item.version),
@@ -329,7 +326,12 @@ function readRollout(raw) {
       job: words(canary.job, 64) || null,
       doneAt: iso(canary.doneAt),
       gatePassedAt: iso(canary.gatePassedAt),
+      // From console 2.30.1: when its job was made, and when its time limit is up (null: none).
+      startedAt: iso(canary.startedAt),
+      deadline: iso(canary.deadline),
     },
+    // The canary's time limit in minutes (console 2.30.1); null for a rollout from before, which has none.
+    canaryMinutes: canaryMinutesOf(item.canaryMinutes),
     stages: array(item.stages).map(readStage),
     current: Number.isInteger(item.current) ? item.current : -1,
     soakMinutes: count(item.soakMinutes),
@@ -423,6 +425,7 @@ function readSuggestion(raw) {
       minutes: Number.isInteger(gate.minutes) ? Math.min(Math.max(gate.minutes, 0), 120) : 10,
     },
     abortPercent: Math.min(Math.max(count(item.abortPercent), 1), 100) || 20,
+    canaryMinutes: canaryMinutesOf(item.canaryMinutes) ?? DEFAULT_CANARY_MINUTES,
     reasons: ['canary', 'stages', 'batch', 'soak', 'health', 'offline']
       .map((key) => words(reasons[key], 300))
       .filter((line) => line !== ''),
@@ -532,7 +535,6 @@ const fleetApi = {
           boards: count(entry.boards),
           newest: version(entry.newest),
           previous: version(entry.previous),
-          bluetoothOnly: entry.bluetoothOnly === true,
         })),
     };
   },
@@ -548,7 +550,6 @@ const fleetApi = {
           boards: count(entry.boards),
           newest: version(entry.newest),
           onNewest: count(entry.onNewest),
-          bluetoothOnly: entry.bluetoothOnly === true,
           unknown: count(entry.unknown),
           versions: array(entry.versions)
             .map(object)
@@ -619,16 +620,11 @@ const fleetApi = {
     ),
 };
 
-/** Each board's type, for the New deployment dialog: thing -> { type, bluetoothOnly }. */
+/** Each board's type, for the New deployment dialog: thing -> { type, layout }. */
 export async function boardTypes() {
   const fleet = await fleetApi.fleet();
   Object.assign(tools.state.fleet, { value: fleet, error: null, loadedAt: tools.clock.now() });
-  return new Map(
-    fleet.boards.map((board) => [
-      board.thing,
-      { type: board.type, layout: board.layout, bluetoothOnly: board.bluetoothOnly },
-    ])
-  );
+  return new Map(fleet.boards.map((board) => [board.thing, { type: board.type, layout: board.layout }]));
 }
 
 /** A staged rollout of boards named one by one, from the New deployment dialog. */
@@ -782,7 +778,7 @@ function leftOutList(entries, ctx) {
   );
 }
 
-// On the Devices page: a board's type and groups, and for a board without Wi-Fi what a phone saw.
+// On the Devices page: a board's type and groups.
 
 export function boardTags(device, ctx) {
   const fleet = fleetOf(ctx);
@@ -806,24 +802,6 @@ export function groupsOf(device, ctx) {
   if (!board) return [];
   const names = fleet.groups.filter((group) => board.groups.includes(group.id)).map((group) => group.name);
   return [board.type, ...names].filter((name) => typeof name === 'string');
-}
-
-export function bluetoothOnly(device, ctx) {
-  const board = fleetOf(ctx)?.boards.find((item) => item.thing === device.thing);
-  if (!board?.bluetoothOnly) return null;
-  const seen = board.seen;
-  return {
-    badge: badge('idle', 'chip', 'Bluetooth only', 'No Wi-Fi: it updates over Bluetooth from a phone, or over USB'),
-    line: seen?.version
-      ? [
-          'Runs ',
-          mono(seen.version),
-          ' as a phone saw it ',
-          when(seen.at, ctx.state.now),
-          seen.by ? [' (', seen.by, ')'] : null,
-        ]
-      : 'No phone has seen it yet. It shows its version here once the phone app connects to it.',
-  };
 }
 
 // On a board's page: what it is, how its flash is laid out, and the newest release it can take.
@@ -852,9 +830,6 @@ export function compatibilityCard(device, ctx) {
       [
         'Takes',
         newest ? [mono(newest.version), ' is the newest release built for it'] : 'No release is built for it yet',
-        board.bluetoothOnly
-          ? h('span', { class: 'fact-note' }, 'Over Bluetooth from the phone app: it has no Wi-Fi')
-          : null,
       ],
     ]),
     h(
@@ -995,7 +970,6 @@ export function healthCard(ctx) {
                 'p',
                 { class: 'health-type-head' },
                 typeChip(entry.type),
-                entry.bluetoothOnly ? h('span', { class: 'quiet' }, ' Bluetooth only') : null,
                 h(
                   'span',
                   { class: 'health-share' },
@@ -1164,10 +1138,7 @@ export function groupsCard(ctx) {
               'p',
               { class: 'group-name' },
               typeChip(entry.boardType),
-              h('span', { class: 'quiet' }, ` · ${plural(entry.boards.length, 'board')}`),
-              fleet.types.find((item) => item.type === entry.boardType)?.bluetoothOnly
-                ? h('span', { class: 'quiet' }, ' · Bluetooth only')
-                : null
+              h('span', { class: 'quiet' }, ` · ${plural(entry.boards.length, 'board')}`)
             ),
             h(
               'p',
@@ -1258,16 +1229,12 @@ export function boardTypesPanel(ctx) {
           String(entry.boards),
           h('span', null, entry.boards === 1 ? ' board' : ' boards')
         ),
-        h(
-          'p',
-          { class: 'fleet-type-note' },
-          entry.bluetoothOnly ? 'Bluetooth only: updated from a phone' : 'Wi-Fi: updated over the air'
-        ),
+        h('p', { class: 'fleet-type-note' }, 'Wi-Fi: updated over the air'),
         h(
           'p',
           { class: 'fleet-type-note' },
           entry.newest
-            ? ['Newest ', mono(entry.newest), onNewest === null || entry.bluetoothOnly ? null : ` · ${onNewest} on it`]
+            ? ['Newest ', mono(entry.newest), onNewest === null ? null : ` · ${onNewest} on it`]
             : 'No release for it yet'
         )
       );
@@ -1488,6 +1455,7 @@ export function rolloutView(ctx) {
         `The first to get it. ${staged ? 'The first stage starts' : 'The waves start'} only once every one of them has installed it, ` +
           'restarted, reached AWS IoT and confirmed it; the console looks every minute.'
       ),
+      canaryLimitLine(rollout, state.now),
       boardStatusList(ctx, rollout.canary.things, rollout.canaryJob)
     ),
     staged ? h('p', { class: 'card-lede rollout-stages-lede', key: 'stages-lede' }, stageLede) : null,
@@ -1687,7 +1655,7 @@ function openGroup(group) {
                 },
               },
               [mono(boardName(board)), boardThing(board)],
-              h('span', { class: 'choice-note' }, typeChip(board.type), board.bluetoothOnly ? ' Bluetooth only' : null)
+              h('span', { class: 'choice-note' }, typeChip(board.type))
             )
           )
         ),
@@ -1752,6 +1720,42 @@ const MAX_SOAK = 60;
 const MAX_GATE = 120;
 const DEFAULT_GATE = 10;
 const MIN_USEFUL_STAGE = 2;
+// The canary's time limit (console 2.30.1, cloud/api/src/lib/fleet.mjs): minutes from its job to its
+// confirmation, after which the rest is not sent unless the canary is visibly still at work.
+const DEFAULT_CANARY_MINUTES = 6;
+const MIN_CANARY_MINUTES = 3;
+const MAX_CANARY_MINUTES = 30;
+
+/** A canary time limit in minutes as the server keeps it, or null. */
+function canaryMinutesOf(value) {
+  return Number.isInteger(value) && value >= MIN_CANARY_MINUTES && value <= MAX_CANARY_MINUTES ? value : null;
+}
+
+/** What the canary's time limit does, in one sentence, for "What happens". */
+export function canaryLimitWords(minutes) {
+  return (
+    `If the canary has not confirmed within ${plural(minutes, 'minute')}, and is not visibly still downloading ` +
+    'or restarting, the rest is not sent and the rollout stops.'
+  );
+}
+
+/** A rollout's canary time limit, and while the canary works how long it has left: null for none. */
+export function canaryLimitLine(rollout, now) {
+  // None for a rollout from before 2.30.1, nor for one whose canary is all of it (no rest to hold back).
+  if (rollout.canaryMinutes === null || !rollout.canary.deadline) return null;
+  const limit = plural(rollout.canaryMinutes, 'minute');
+  const deadline = Date.parse(rollout.canary.deadline ?? '');
+  let text = `Time limit: ${limit} to confirm, or the rest is not sent.`;
+  if (rollout.stage === 'canary' && Number.isFinite(deadline)) {
+    text =
+      now < deadline
+        ? `Time limit: ${limit}, up in ${plural(Math.ceil((deadline - now) / 60_000), 'minute')}. If it has not ` +
+          'confirmed by then, and is not visibly still downloading or restarting, the rest is not sent.'
+        : `Past its time limit of ${limit}: the rest is sent only if it confirms, and it gets longer only while its ` +
+          'download goes up or its restart and trial run.';
+  }
+  return h('p', { class: 'quiet canary-limit', key: 'canary-limit' }, text);
+}
 const BATCH_UNITS = Object.freeze([
   { unit: 'even', label: 'Split evenly' },
   { unit: 'percent', label: 'Percent of the boards' },
@@ -1767,17 +1771,20 @@ function stageModel() {
     soakMinutes: 0,
     healthGate: true,
     gateMinutes: DEFAULT_GATE,
+    canaryMinutes: DEFAULT_CANARY_MINUTES,
     suggestion: null,
     suggesting: false,
   };
 }
 
 /**
- * The body fields of the stage choices: { stages, soakMinutes, batch?, healthGate? }. The health gate
- * is sent when the model has the choice (every dialog of this console has it, on by default).
+ * The body fields of the stage choices: { stages, soakMinutes, batch?, healthGate?, canaryMinutes? }. The
+ * health gate is sent when the model has the choice (every dialog of this console has it, on by default),
+ * and so is the canary's time limit (console 2.30.1, 6 minutes unless changed).
  */
 export function stageBody(model) {
   const body = { stages: model.stages, soakMinutes: model.soakMinutes };
+  if (canaryMinutesOf(model.canaryMinutes) !== null) body.canaryMinutes = model.canaryMinutes;
   if (typeof model.healthGate === 'boolean') {
     body.healthGate = { on: model.healthGate, minutes: model.gateMinutes ?? DEFAULT_GATE };
   }
@@ -1838,6 +1845,7 @@ function applySuggestion(model, suggestion) {
   model.abortPercent = suggestion.abortPercent;
   model.healthGate = suggestion.healthGate.on;
   model.gateMinutes = suggestion.healthGate.minutes;
+  model.canaryMinutes = suggestion.canaryMinutes;
 }
 
 function numberField(key, label, value, min, max, apply, unit) {
@@ -1902,6 +1910,17 @@ function rolloutOptions(model, most, rest = null, redraw = () => {}) {
           model.canary = value;
         }),
         null
+      ),
+      numberField(
+        'canary-minutes',
+        'Canary time limit',
+        model.canaryMinutes ?? DEFAULT_CANARY_MINUTES,
+        MIN_CANARY_MINUTES,
+        MAX_CANARY_MINUTES,
+        set((value) => {
+          model.canaryMinutes = value;
+        }),
+        'min'
       ),
       numberField(
         'stages',
@@ -2088,10 +2107,11 @@ function stageWords(model) {
       ? ''
       : ` Before each next stage the boards so far run it for ${plural(model.gateMinutes ?? DEFAULT_GATE, 'minute')} ` +
         'with no new Memfault issue and no unexpected reboot, or the rollout stops.';
+  const limit = ` ${canaryLimitWords(model.canaryMinutes ?? DEFAULT_CANARY_MINUTES)}`;
   return model.stages === 1
-    ? `Once it has confirmed, every other board gets it at once.${gate}`
+    ? `Once it has confirmed, every other board gets it at once.${gate}${limit}`
     : `Once it has confirmed, the rest follow in ${model.stages} stages, each to all its boards at once; ` +
-        `a stage starts only once the one before has ended${model.soakMinutes > 0 ? ` and ${plural(model.soakMinutes, 'minute')} have passed` : ''}.${gate}`;
+        `a stage starts only once the one before has ended${model.soakMinutes > 0 ? ` and ${plural(model.soakMinutes, 'minute')} have passed` : ''}.${gate}${limit}`;
 }
 
 /** A release to one group: of the group's types, the boards of the release's type take it. */
@@ -2212,7 +2232,7 @@ function openGroupRollout(group) {
                 h('p', { class: 'callout-title' }, 'What happens'),
                 consequences([
                   `The ${plural(ofType.length, 'board', 'boards')} of the group that are ${boardTypeLabel(release?.board ?? 'nrf7002dk')}s are considered; ` +
-                    'the server leaves out those already on it, those busy with another update and any without Wi-Fi, and says why.',
+                    'the server leaves out those already on it and those busy with another update, and says why.',
                   `${plural(model.canary, 'board gets', 'boards get')} it first. ${stageWords(model)}`,
                   `It stops by itself once ${model.abortPercent}% of the boards that finished have failed.`,
                 ])

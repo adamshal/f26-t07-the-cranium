@@ -23,9 +23,16 @@ The console checks the signature and the layout itself. This also checks where t
                      settings, which change an image without anything in git saying so
   Bluetooth          whether phones can update a board that runs it (docs/mobile-apps.md)
   On main            the commit is on GitHub's main, so that anyone can see what was built
-  Built and tested   CI built that commit's firmware and every test passed: on that commit, or on a
-                     later one on main whose firmware/ is the same, since a push cancels the run
-                     of the one before
+  Built and tested   local CI built that commit's firmware and every test passed: the local-ci
+                     commit status that scripts/ci/local-ci.sh --post sets (docs/ci.md; GitHub
+                     Actions is off), on that commit, or on the head of the pull request that
+                     merged it or last changed its firmware/ when that head's firmware/ is the
+                     same, since a rebase merge gives main new commits. Only a run that built
+                     the firmware and ran its tests counts: one of every job (--all), or one
+                     whose changes called for both. A red counts when its run did either, and
+                     it counts over a green one. A commit no such status speaks for, from
+                     before Actions was turned off (2026-11-20), counts with a passing ci.yml
+                     run on main, as before
   Newer              newer than every release on the console, which refuses anything else. Needs a
                      console token (CRANIUM_TOKEN or ~/.cranium/console-token)
 
@@ -63,7 +70,7 @@ TLV_PROT_INFO_MAGIC = 0x6908
 TLV_SHA256 = 0x10
 BOARD_TLV = 0xA1
 LAYOUT_TLV = 0xA2
-BOARD_TYPES = ("nrf7002dk", "nrf5340dk")
+BOARD_TYPES = ("nrf7002dk",)
 # Every image from this version on says its board type and flash layout. One before it is for these.
 FIRST_WITH_BOARD = (1, 13, 0)
 BOARD_BEFORE = "nrf7002dk"
@@ -71,6 +78,18 @@ LAYOUT_BEFORE = 1
 BOARD_MAX = 16
 LAYOUT_DIGITS = 9
 LAYOUTS = REPO / "firmware/app/flash_layouts.json"
+# Where local CI's result is: the commit status scripts/ci/local-ci.sh --post sets (docs/ci.md).
+GH_REPO = "ese5180/f26-t07-the-cranium"
+CI_CONTEXT = "local-ci"
+# Two commits with these the same have the same firmware, for Built and tested.
+FIRMWARE_PATHS = ("firmware", "tools/store_binary.py")
+# Without --all, local-ci runs only the jobs its changes from main call for (job_paths in
+# scripts/ci/local-ci.sh): a change to one of FIRMWARE_JOB_PATHS builds the firmware (firmware-default,
+# firmware-no-bt, firmware-pi), and one to FIRMWARE_TEST_PATHS runs its host tests. ci.yml had no path
+# filters, so every Actions run did both; a local-ci run whose changes did not call for both did not.
+FIRMWARE_JOB_PATHS = ("firmware/app", "firmware/netcore", "firmware/keys", "firmware/certs",
+                      "firmware/golden.json", "tools", "scripts/firmware/build.sh", ".github/workflows/ci.yml")
+FIRMWARE_TEST_PATHS = ("firmware", ".github/workflows/ci.yml")
 
 PASS, WARN, FAIL, SKIP = "PASS", "WARN", "FAIL", "SKIP"
 
@@ -299,34 +318,85 @@ def check_record(record, data: bytes):
     return results
 
 
-def ci_verdict(commit: str, runs, is_ancestor, same_firmware):
-    """Whether CI built and tested this commit's firmware.
+def ci_verdict(commit: str, statuses, same_firmware):
+    """Whether local CI built and tested this commit's firmware.
 
-    runs: [{"headSha", "status", "conclusion", "databaseId"}] of the CI workflow on main, newest
-    first. is_ancestor(a, b) says whether commit a is in b's history; same_firmware(a, b) whether
-    the two have the same firmware/. Returns (status, detail).
+    statuses: [{"sha", "state", "description", "where", "built"}], the local-ci commit status
+    (scripts/ci/local-ci.sh --post) of each commit that can speak for this one, in order: the commit itself
+    first, then the others (ci_statuses). state is None for a commit without one, and built says whether the
+    run behind it built the firmware and ran its tests (built_and_tested); a status whose run did not says
+    nothing of the firmware, and is left out. same_firmware(a, b) says whether the two have the same
+    firmware/. The commit's own status decides; else a red on another commit with the same firmware/ counts
+    over a green, which counts over one still running. Returns (status, detail), or None when no local-ci
+    status speaks for this firmware.
+    """
+    def said(entry):
+        return f" ({entry['description']})" if entry.get("description") else ""
+
+    own = next((entry for entry in statuses
+                if entry.get("sha") == commit and entry.get("state") and entry.get("built")), None)
+    if own and own["state"] == "success":
+        return PASS, f"local-ci passed on this commit{said(own)}"
+    if own and own["state"] in ("failure", "error"):
+        return FAIL, f"local-ci gave {own['state']} on this commit{said(own)}"
+    others = [entry for entry in statuses
+              if entry.get("sha") and entry["sha"] != commit and entry.get("state") and entry.get("built")
+              and same_firmware(commit, entry["sha"])]
+    failed = [entry for entry in others if entry["state"] in ("failure", "error")]
+    if failed:
+        return FAIL, (f"local-ci gave {failed[0]['state']} on {failed[0]['where']}, whose firmware/ is this "
+                      f"commit's{said(failed[0])}")
+    for entry in others:
+        if entry["state"] == "success":
+            return PASS, f"local-ci passed on {entry['where']}, whose firmware/ is this commit's{said(entry)}"
+    waiting = [entry for entry in [own] + others if entry and entry["state"] == "pending"]
+    if waiting:
+        return WARN, f"local-ci is still running on {waiting[0]['where']}"
+    return None
+
+
+def actions_verdict(commit: str, runs, is_ancestor, same_firmware, last=None):
+    """Whether GitHub Actions built and tested this commit's firmware, for a commit from before Actions was
+    turned off (its last ci.yml run on main was on 2026-11-20) that no local-ci status speaks for.
+
+    runs: [{"headSha", "status", "conclusion", "databaseId"}] of ci.yml on main, newest first.
+    is_ancestor(a, b) says whether commit a is in b's history; same_firmware(a, b) whether the two have
+    the same firmware/: a later run with the same firmware/ counts, since a push cancelled the run of the
+    one before. last is the last commit to change the commit's firmware/, which the FAIL advice names:
+    ci_statuses reads its status for every later commit with the same firmware/, so one run there covers
+    them all. Returns (status, detail).
     """
     for run in runs:
         if run.get("headSha") == commit and run.get("status") == "completed":
             if run.get("conclusion") == "success":
-                return PASS, f"run {run.get('databaseId')} built this commit and passed every test"
+                return PASS, f"Actions run {run.get('databaseId')} built this commit and passed every test"
             if run.get("conclusion") == "failure":
-                return FAIL, f"run {run.get('databaseId')} failed on this commit"
+                return FAIL, f"Actions run {run.get('databaseId')} failed on this commit"
     for run in runs:
         head = run.get("headSha", "")
         if head == commit or run.get("status") != "completed" or run.get("conclusion") != "success":
             continue
         if is_ancestor(commit, head) and same_firmware(commit, head):
-            return PASS, (f"run {run.get('databaseId')} passed on {head[:7]}, a later commit on main "
+            return PASS, (f"Actions run {run.get('databaseId')} passed on {head[:7]}, a later commit on main "
                           "with the same firmware/")
-    if any(run.get("headSha") == commit and run.get("status") != "completed" for run in runs):
-        return WARN, "CI is still running on this commit"
-    return FAIL, "no successful CI run for this commit's firmware: push it, and wait for CI"
+    if last == commit:
+        where = "this commit, the last to change firmware/"
+    elif last:
+        where = f"{last[:7]}, the last commit to change firmware/"
+    else:
+        where = f"the last commit to change firmware/ (git log -1 {commit[:7]} -- {' '.join(FIRMWARE_PATHS)})"
+    return FAIL, ("no local-ci run that built and tested this commit's firmware passed: run "
+                  f"scripts/ci/local-ci.sh --all --post in a worktree of {where}. A status there speaks "
+                  "for every later commit with the same firmware/ as well")
 
 
 def git(*args, timeout=30):
-    return subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True,
-                          timeout=timeout, check=False)
+    """git in this checkout; a call that takes longer than timeout (a fetch, say) fails with status 124."""
+    try:
+        return subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True,
+                              timeout=timeout, check=False)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(["git", *args], 124, stdout="", stderr="timed out")
 
 
 def full_commit(commit: str):
@@ -334,8 +404,148 @@ def full_commit(commit: str):
     return answer.stdout.strip() if answer.returncode == 0 else None
 
 
+def gh_api(path: str):
+    """GitHub's answer to GET path, through gh; None when it could not be read, or not within a minute."""
+    try:
+        answer = subprocess.run(["gh", "api", path], cwd=REPO, capture_output=True, text=True, timeout=60,
+                                check=False)
+    except subprocess.TimeoutExpired:
+        return None
+    if answer.returncode != 0:
+        return None
+    try:
+        return json.loads(answer.stdout or "null")
+    except json.JSONDecodeError:
+        return None
+
+
+def local_ci_state(sha: str):
+    """(state, description) of the local-ci status on a commit, (None, "") when it has none. GitHub's
+    combined status has the newest status of each context. LookupError when it could not be read."""
+    combined = gh_api(f"repos/{GH_REPO}/commits/{sha}/status")
+    if not isinstance(combined, dict):
+        raise LookupError(f"the statuses of {sha[:7]}")
+    for status in combined.get("statuses") or []:
+        if status.get("context") == CI_CONTEXT:
+            return status.get("state"), status.get("description") or ""
+    return None, ""
+
+
+def merged_pull_heads(sha: str):
+    """[(number, head commit)] of the pull requests that merged a commit into main. LookupError when GitHub
+    could not be read."""
+    pulls = gh_api(f"repos/{GH_REPO}/commits/{sha}/pulls")
+    if not isinstance(pulls, list):
+        raise LookupError(f"the pull requests of {sha[:7]}")
+    heads = []
+    for pull in pulls:
+        head = (pull.get("head") or {}).get("sha")
+        if pull.get("merged_at") and (pull.get("base") or {}).get("ref") == "main" and head:
+            heads.append((pull.get("number"), head))
+    return heads
+
+
+def actions_runs():
+    """The last ci.yml runs of GitHub Actions on main, for actions_verdict; [] when they could not be read."""
+    try:
+        listing = subprocess.run(
+            ["gh", "run", "list", "--workflow", "ci.yml", "--branch", "main", "--limit", "40",
+             "--json", "headSha,status,conclusion,databaseId"],
+            cwd=REPO, capture_output=True, text=True, timeout=60, check=False)
+    except subprocess.TimeoutExpired:
+        return []
+    if listing.returncode != 0:
+        return []
+    try:
+        return json.loads(listing.stdout or "[]")
+    except json.JSONDecodeError:
+        return []
+
+
+def have_commit(sha: str) -> bool:
+    return git("cat-file", "-e", f"{sha}^{{commit}}").returncode == 0
+
+
+def built_and_tested(sha: str, state, description: str) -> bool:
+    """Whether the local-ci run behind a status on sha built the firmware and ran its tests: a run of every
+    job ("(all, " in its description: summarize in scripts/ci/local-ci.sh), or a run of the jobs its changes
+    called for when those touched both FIRMWARE_JOB_PATHS and FIRMWARE_TEST_PATHS. The changes are worked out
+    as local-ci works them out (changed_files: from the merge base with origin/main to the commit); for a
+    rebase-merged head that is still its fork point. A head merged with a merge commit is in main's history,
+    so its merge base is itself. A red from it is judged from main as it was before that merge (the first
+    parent of the first commit on main's first-parent line that has it in its history), as its run before the
+    merge compared it with that. That merge has the head as a parent when the head was the merged branch's
+    tip, and has it further back when the head came in through another branch's merge (a stacked pull
+    request) or was an earlier commit of the merged branch. A green from it needs a run of every job: a run
+    on it after the merge compared it with itself and ran scan and lint alone, and its status does not say
+    when it ran. A run on a commit of main itself had no changes (that way its merge base is itself again),
+    so it ran scan and lint alone; one on a branch of docs, tools or tests alone built or tested only part of
+    it. A red counts when its run built the firmware or ran its tests, since either can fail on this
+    firmware/, and a red status that does not say which run it was (its description is cut at 140 characters,
+    or it is local-ci's "the run changed files" error) counts as well, so that a failure is never left out."""
+    if "(all, " in description:
+        return True
+    if state != "success" and "(changed, " not in description:
+        return True
+    base = git("merge-base", "origin/main", sha).stdout.strip()
+    if base == sha:
+        # In main's history: a head merged with a merge commit, or a commit of main. A run on the head after the
+        # merge compared it with itself and ran scan and lint alone, and its status does not say when it ran,
+        # so a green from it needs a run of every job; a red is judged from main as it was before the merge.
+        if state == "success":
+            return False
+        # The merge that brought it into main: the first commit on main's first-parent line after it that has
+        # it in its history. --first-parent with --ancestry-path would follow first parents alone, and find
+        # that merge only when the commit is one of its parents.
+        line = git("rev-list", "--first-parent", "--reverse", f"{sha}..origin/main").stdout.split()
+        holding = set(git("rev-list", "--ancestry-path", f"{sha}..origin/main").stdout.split())
+        merged = next((commit for commit in line if commit in holding), None)
+        base = git("merge-base", f"{merged}^1", sha).stdout.strip() if merged else ""
+    if not base:
+        return False
+
+    def touched(paths):
+        return git("diff", "--quiet", base, sha, "--", *paths).returncode == 1
+
+    if state != "success":
+        return touched(FIRMWARE_JOB_PATHS) or touched(FIRMWARE_TEST_PATHS)
+    return touched(FIRMWARE_JOB_PATHS) and touched(FIRMWARE_TEST_PATHS)
+
+
+def ci_statuses(sha: str):
+    """The local-ci statuses that can speak for a commit on main, for ci_verdict: its own, that of the last
+    commit to change its firmware/, and those of the heads of the pull requests that merged either. local-ci
+    sets its status on a pull request's head, and a rebase merge gives main new commits, so a commit on main
+    seldom has one of its own; and the pull request that last changed firmware/ is the one whose local-ci
+    built this firmware. A head that is not in this checkout is fetched, so that its firmware/ can be
+    compared. Each says whether its run built and tested the firmware (built_and_tested). LookupError when
+    GitHub could not be read."""
+    last = git("log", "-1", "--format=%H", sha, "--", *FIRMWARE_PATHS).stdout.strip()
+    commits = [(sha, "this commit")]
+    if last and last != sha:
+        commits.append((last, f"{last[:7]}, the last commit to change firmware/"))
+    entries, seen = [], set()
+
+    def add(commit, where):
+        if commit in seen:
+            return
+        seen.add(commit)
+        state, description = local_ci_state(commit)
+        entries.append({"sha": commit, "state": state, "description": description, "where": where,
+                        "built": bool(state) and built_and_tested(commit, state, description)})
+
+    for commit, where in commits:
+        add(commit, where)
+    for commit, _ in commits:
+        for number, head in merged_pull_heads(commit):
+            if head not in seen and not have_commit(head):
+                git("fetch", "--quiet", "--no-tags", "origin", f"refs/pull/{number}/head", timeout=60)
+            add(head, f"the head of pull request #{number} ({head[:7]})")
+    return entries
+
+
 def check_source(record):
-    """On main, and built and tested in CI: [(status, title, detail)]."""
+    """On main, and built and tested by local CI: [(status, title, detail)]."""
     commit = str((record or {}).get("commit", "unknown"))
     if record is None or commit == "unknown" or commit.endswith("+uncommitted"):
         return [(SKIP, "On main", "no clean commit to look for"), (SKIP, "Built and tested", "no clean commit")]
@@ -350,26 +560,29 @@ def check_source(record):
         results.append((PASS, "On main", f"{commit} is on origin/main{note}"))
     else:
         results.append((FAIL, "On main", f"{commit} is not on origin/main{note}: push it first"))
-        results.append((SKIP, "Built and tested", "CI only builds main"))
+        results.append((SKIP, "Built and tested", "only a commit on main is looked up"))
         return results
 
     if shutil.which("gh") is None:
-        results.append((SKIP, "Built and tested", "gh is not installed, so CI could not be asked"))
+        results.append((SKIP, "Built and tested", "gh is not installed, so GitHub could not be asked"))
         return results
-    listing = subprocess.run(
-        ["gh", "run", "list", "--workflow", "ci.yml", "--branch", "main", "--limit", "40",
-         "--json", "headSha,status,conclusion,databaseId"],
-        cwd=REPO, capture_output=True, text=True, timeout=60, check=False)
-    if listing.returncode != 0:
-        results.append((SKIP, "Built and tested", "GitHub's CI runs could not be read: is gh signed in?"))
+    try:
+        statuses = ci_statuses(sha)
+    except LookupError:
+        detail = "GitHub's commit statuses could not be read: is gh signed in?"
+        results.append((SKIP, "Built and tested", detail))
         return results
-    runs = json.loads(listing.stdout or "[]")
-    status, detail = ci_verdict(
-        sha, runs,
-        is_ancestor=lambda a, b: git("merge-base", "--is-ancestor", a, b).returncode == 0,
-        same_firmware=lambda a, b: git("diff", "--quiet", a, b, "--", "firmware", "tools/store_binary.py")
-        .returncode == 0)
-    results.append((status, "Built and tested", detail))
+    def same_firmware(a, b):
+        return git("diff", "--quiet", a, b, "--", *FIRMWARE_PATHS).returncode == 0
+
+    verdict = ci_verdict(sha, statuses, same_firmware)
+    if verdict is None:
+        def is_ancestor(a, b):
+            return git("merge-base", "--is-ancestor", a, b).returncode == 0
+
+        last = git("log", "-1", "--format=%H", sha, "--", *FIRMWARE_PATHS).stdout.strip()
+        verdict = actions_verdict(sha, actions_runs(), is_ancestor, same_firmware, last or None)
+    results.append((verdict[0], "Built and tested", verdict[1]))
     return results
 
 

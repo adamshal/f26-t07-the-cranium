@@ -7,14 +7,18 @@
  * to keep polling browsers within the request limits of AWS IoT.
  *
  * What a board reports decides one thing here, and only about itself: its board type
- * (lib/boards.mjs), which a release has to match (400 incompatible_board), and which keeps a
- * board that updates over Bluetooth only from being made the target of a job at all (400
- * bluetooth_only). Whether a release may be deployed is decided by its record; whether a
- * board is free is decided by its executions in AWS IoT Jobs. The shadow otherwise only adds
- * the live step and progress to the picture.
+ * (lib/boards.mjs), which a release has to match (400 incompatible_board). Whether a release
+ * may be deployed is decided by its record; whether a board is free is decided by its
+ * executions in AWS IoT Jobs. The shadow otherwise only adds the live step and progress to
+ * the picture.
  *
  * A staged rollout (handlers/rollouts.mjs) is made of deployments too: its canary and its
  * waves are each a job started by launch() below, the same way as one made here.
+ *
+ * A deployment to more than one board (from console 2.30.1) is one such rollout: create() checks
+ * it as below, then hands it to rollouts.deployBoards, which sends it to one canary first and to
+ * the rest only once the canary has confirmed within `canaryMinutes` (3 to 30, default 6). The
+ * answer is the canary's deployment, with the rollout beside it. One board is one job, as before.
  *
  * Cancelling is asked of AWS and then read back. AWS applies a cancellation a few
  * seconds after it accepted it, and a job that was cancelled without force keeps the
@@ -24,6 +28,8 @@
 
 import { conflict, describeError, field, notFound, unprocessable } from '../http.mjs';
 import { boardsValue, change } from '../lib/audit.mjs';
+import { DEFAULT_CANARY_MINUTES, MAX_CANARY_MINUTES, MIN_CANARY_MINUTES, requireWhole } from '../lib/fleet.mjs';
+import { boardsThatTook, parseGoldenJobId } from '../lib/golden.mjs';
 import {
   EXECUTION_STATUSES,
   IN_PROGRESS_TIMEOUT_MIN,
@@ -198,7 +204,14 @@ function queuedRow(thing, createdAt) {
   };
 }
 
-export function createDeploymentHandlers({ aws, config, now, randomHex, log }, { devices, fleet = null }) {
+/**
+ * `staged` gives the staged rollouts' handlers (handlers/rollouts.mjs), which are made after these:
+ * a deployment to more than one board goes there. Null (a test, or a caller without them): one job.
+ */
+export function createDeploymentHandlers(
+  { aws, config, now, randomHex, log },
+  { devices, fleet = null, staged = () => null }
+) {
   let listing = null; // { jobs, at }: the result of ListJobs
   const summaries = new Map(); // id -> { summary, settled, at }
   const details = new Map(); // id -> { detail, at }
@@ -444,11 +457,14 @@ export function createDeploymentHandlers({ aws, config, now, randomHex, log }, {
   }
 
   /**
-   * Cancel, with force, every deployment of a version that is not over. Used when a
-   * release is revoked. One job that cannot be cancelled does not stop the others.
+   * Cancel, with force, every deployment of a version that is not over, and every golden
+   * image promotion of it (gold-*, lib/golden.mjs). Used when a release is revoked: a board
+   * that has not taken its promotion yet, offline or not polled, would otherwise take it
+   * later and seal the revoked release as its golden image. One job that cannot be
+   * cancelled does not stop the others.
    *
-   * Returns { cancelled, failed }: the deployments this call cancelled, and those
-   * with a board that could not be confirmed as stopped.
+   * Returns { cancelled, promotions, failed }: the deployments and the promotions this call
+   * cancelled, and the jobs of either kind with a board that could not be confirmed as stopped.
    *
    * AWS documents what a forced cancellation does to a job that is in progress: its
    * boards are stopped, a few seconds later, and a board looks at its job once more
@@ -465,18 +481,30 @@ export function createDeploymentHandlers({ aws, config, now, randomHex, log }, {
    * also holds for a job that someone cancelled with force a few seconds ago and
    * that AWS is still stopping: it cannot be told apart, and asking again later
    * settles it.
+   *
+   * A promotion is different in one way (issue #345): a board that has taken it (answered
+   * it IN_PROGRESS) may seal it all the same, since a forced cancellation does not reach a
+   * board that is about to restart into its bootloader (lib/golden.mjs boardsThatTook). So
+   * its executions are always read after the call, and one with such a board counts as
+   * failed, never as cancelled, and the log names the boards (`taken`). Revoking again
+   * settles it once AWS has applied the cancellation: the board is no longer at work on
+   * the job by then, and whether it sealed is in its own report (Device.golden).
    */
   async function cancelUnfinished(version, comment) {
-    const jobs = (await listedJobs({ fresh: true }))
-      .filter((job) => parseJobId(job.jobId).version === version)
+    const jobs = (await aws.listJobs())
+      .filter((job) => (parseJobId(job.jobId) ?? parseGoldenJobId(job.jobId))?.version === version)
       .sort((a, b) => (a.jobId < b.jobId ? -1 : 1));
     const cancelled = [];
+    const promotions = [];
     const failed = [];
+    const done = (jobId) => (parseGoldenJobId(jobId) !== null ? promotions : cancelled).push(jobId);
     await mapLimit(jobs, MAX_IN_FLIGHT, async (job) => {
       try {
         if (job.status === 'COMPLETED' || job.status === 'DELETION_IN_PROGRESS') return;
+        const promotion = parseGoldenJobId(job.jobId) !== null;
         const cancelledBefore = job.status === 'CANCELED';
-        if (cancelledBefore && (await openExecutions(job.jobId)).length === 0) return;
+        const before = cancelledBefore ? await openExecutions(job.jobId) : [];
+        if (cancelledBefore && before.length === 0) return;
 
         const result = await aws.cancelJob({
           jobId: job.jobId,
@@ -486,13 +514,29 @@ export function createDeploymentHandlers({ aws, config, now, randomHex, log }, {
         });
         forget(job.jobId);
         if (!result.ok && result.reason === 'not_found') return;
-        if (result.ok && !cancelledBefore) {
-          cancelled.push(job.jobId);
+        const firstCancel = result.ok && !cancelledBefore;
+        if (firstCancel && !promotion) {
+          done(job.jobId);
           return;
         }
-        const [after, left] = await Promise.all([aws.describeJob(job.jobId), openExecutions(job.jobId)]);
-        if ((after === null || OVER.includes(after.status)) && left.length === 0) {
-          if (result.ok) cancelled.push(job.jobId);
+        const [after, executions] = await Promise.all([
+          firstCancel ? null : aws.describeJob(job.jobId),
+          aws.listJobExecutionsForJob(job.jobId),
+        ]);
+        const left = executions.filter((execution) => isActiveExecution(execution.status));
+        // A board that was at work on a promotion before this call, or that this call's
+        // cancellation ended while it was: it may still seal the release.
+        const taken = promotion
+          ? [
+              ...new Set([
+                ...boardsThatTook(before, { ownCancel: false }),
+                ...boardsThatTook(executions, { ownCancel: firstCancel }),
+              ]),
+            ].sort()
+          : [];
+        const stopped = firstCancel || ((after === null || OVER.includes(after.status)) && left.length === 0);
+        if (stopped && taken.length === 0) {
+          if (result.ok) done(job.jobId);
           return;
         }
         failed.push(job.jobId);
@@ -503,6 +547,7 @@ export function createDeploymentHandlers({ aws, config, now, randomHex, log }, {
           accepted: result.ok,
           open: left.length,
           atWork: running(left),
+          ...(taken.length > 0 ? { taken } : {}),
         });
       } catch (error) {
         failed.push(job.jobId);
@@ -510,7 +555,7 @@ export function createDeploymentHandlers({ aws, config, now, randomHex, log }, {
       }
     });
     listing = null;
-    return { cancelled: cancelled.sort(), failed: failed.sort() };
+    return { cancelled: cancelled.sort(), promotions: promotions.sort(), failed: failed.sort() };
   }
 
   /**
@@ -679,6 +724,14 @@ export function createDeploymentHandlers({ aws, config, now, randomHex, log }, {
       const named = things.join(' ');
       if (named.length <= MAX_BOARDS_NAMED) entry.detail.boards = named;
       const note = requireText(field(body, 'note'), 'note', { max: MAX_NOTE });
+      // The canary's time limit, for more than one board (console 2.30.1); checked whatever the count.
+      const canaryMinutes = requireWhole(
+        field(body, 'canaryMinutes'),
+        'canaryMinutes',
+        MIN_CANARY_MINUTES,
+        MAX_CANARY_MINUTES,
+        DEFAULT_CANARY_MINUTES
+      );
       // From the phone app: on record as such. Its recent sign-in is checked by the router.
       if (caller?.clientId !== undefined && caller.clientId === config.mobileClientId) entry.detail.from = 'phone';
 
@@ -707,6 +760,12 @@ export function createDeploymentHandlers({ aws, config, now, randomHex, log }, {
 
       const busy = await unfinishedOn(things);
       if (busy.length > 0) throw deviceBusy(busy);
+
+      // More than one board: one canary first, the rest only once it has confirmed in time.
+      const rollouts = staged();
+      if (things.length > 1 && rollouts !== null) {
+        return rollouts.deployBoards({ version, things, note, canaryMinutes, actor, entry });
+      }
 
       const description = buildJobDescription({ email: actor.email, sub: actor.sub, note });
       const { detail } = await launch({

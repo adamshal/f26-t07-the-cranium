@@ -552,18 +552,18 @@ test(
   () => {
     // A command that only a build with a test fault has is no command of a released board's, so
     // the page must not offer it. Nor SESSION_TEST (CONFIG_APP_SESSIONS, 1.18.0), a test bench command that sends
-    // a made-up listening session until the Raspberry Pi link is in the firmware. Nor what only a board with a static Bluetooth passkey has (the
-    // nRF5340 DK): tools/provision_device.py sets that passkey after registering it with the console,
-    // and a passkey sent from this page would be one the console does not know. Where such a block
-    // has an #else, that is the nRF7002 DK's, and it stays.
+    // a made-up listening session until the Raspberry Pi link is in the firmware. Nor what only a build with a
+    // static Bluetooth passkey has: a passkey sent from this page would be one the console does not know. Where
+    // such a block has an #else, that stays.
     // BT_OFFLINE|NEW shows the board's own passkey once, in its reply; Board setup's command line reads it,
     // and this page's transcript must not hold it, so the page does not offer the command.
     const source = readFileSync(new URL('console_cmd.c', FIRMWARE), 'utf8')
       .replace(/#if defined\(CONFIG_APP_(?:TEST_FAULT_\w+|SESSIONS)\)[\s\S]*?#endif/g, '')
       .replace(/#if defined\(CONFIG_APP_BT_STATIC_PASSKEY\)[\s\S]*?(?=#else|#endif)/g, '')
       .replace(/#if defined\(CONFIG_APP_BT_OFFLINE\)[\s\S]*?#endif/g, '');
+    // A usage is a string, or a macro that builds one, such as STATUS's STATUS_USAGE (firmware 1.19.7).
     const entry =
-      /\{\s*"([A-Z_]+)",\s*(NULL|"\?"),\s*"[^"]*",\s*(?:"[^"]*"\s*)+,\s*SECTION_\w+,\s*(true|false),\s*(\d+),\s*(\d+),\s*cmd_\w+\s*\}/g;
+      /\{\s*"([A-Z_]+)",\s*(NULL|"\?"),\s*(?:"[^"]*"|[A-Z_]+),\s*(?:"[^"]*"\s*)+,\s*SECTION_\w+,\s*(true|false),\s*(\d+),\s*(\d+),\s*cmd_\w+\s*\}/g;
     const firmware = new Map(
       [...source.matchAll(entry)].map(([, name, alias, factory, min, max]) => [
         name,
@@ -588,6 +588,26 @@ test(
       128,
       'the page allows one less, for the terminating zero'
     );
+  }
+);
+
+test(
+  "STATUS offers the firmware's sections in its order, bluetooth among them",
+  { skip: !existsSync(new URL('console_cmd.c', FIRMWARE)) },
+  () => {
+    // All of status_sections, the passkey build's too: the nRF7002 DK ships with a passkey of its own (offline
+    // mode), so its STATUS has a bluetooth section, and firmware 1.19.4's HELP names all six. The page offered five.
+    // Not the Raspberry Pi link's section (firmware 1.20.0, #58): only a board wired to a Pi has it, and the page
+    // does not offer it yet.
+    const source = readFileSync(new URL('console_cmd.c', FIRMWARE), 'utf8').replace(
+      /#if defined\(CONFIG_APP_PI_LINK\)[\s\S]*?#endif/g,
+      ''
+    );
+    const table = /status_sections\[\]\s*=\s*\{([\s\S]*?)\n\};/.exec(source)[1];
+    const sections = [...table.matchAll(/\{\s*"([a-z]+)",\s*print_\w+\s*\}/g)].map(([, name]) => name);
+    assert.deepEqual(sections, ['device', 'wifi', 'cloud', 'certs', 'bluetooth', 'update']);
+    assert.deepEqual(command('STATUS').fields[0].choices, ['', ...sections]);
+    assert.equal(checkCommand(command('STATUS'), { section: 'bluetooth' }).line, 'STATUS|bluetooth');
   }
 );
 

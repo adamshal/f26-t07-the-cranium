@@ -14,12 +14,14 @@ struct SerialPortInfo: Equatable {
     let serialNumber: String?
     let locationID: Int?
 
-    /// The same USB device for all of its ports (a J-Link has two): vendor, product and serial number, or
-    /// where it is plugged in when it has no serial number.
+    /// The same USB device for all of its ports (a J-Link has two): vendor, product, serial number and where it is
+    /// plugged in (two J-Links can report one serial number and product, #332), or where it is plugged in alone when
+    /// it has no serial number.
     var deviceKey: String {
         let id = String(format: "%04x:%04x", vendorID ?? 0, productID ?? 0)
-        if let serialNumber, !serialNumber.isEmpty { return "\(id):\(serialNumber)" }
-        return "\(id)@\(locationID.map { String($0, radix: 16) } ?? path)"
+        let at = locationID.map { "@" + String($0, radix: 16) }
+        if let serialNumber, !serialNumber.isEmpty { return "\(id):\(serialNumber)\(at ?? "")" }
+        return "\(id)\(at ?? "@\(path)")"
     }
 
     /// A callout device's registry properties as a port; nil for anything that is not `/dev/cu.*`.
@@ -65,7 +67,7 @@ struct SerialBoard: Equatable {
     static func group(_ ports: [SerialPortInfo]) -> [SerialBoard] {
         let usb = ports.filter { $0.vendorID == SerialPortInfo.seggerVendorID }
         let groups = Dictionary(grouping: usb, by: \.deviceKey)
-        return groups.map { key, members in
+        let boards: [SerialBoard] = groups.map { key, members in
             let sorted = members.sorted { $0.path < $1.path }
             let first = sorted[0]
             var title = first.product ?? "USB serial device"
@@ -73,6 +75,13 @@ struct SerialBoard: Equatable {
             return SerialBoard(key: key, title: title, ports: Array(sorted.prefix(maxPorts)))
         }
         .sorted { (left, right) in (left.title, left.key) < (right.title, right.key) }
+        // One line of the sheet per board, each with a name of its own: two J-Links of one name (no serial number,
+        // or the same one, as an older J-Link set to SEGGER's USB-address identification reports) get their first
+        // port's name too, so the person can tell them apart (#332).
+        return boards.map { board in
+            guard boards.contains(where: { $0.key != board.key && $0.title == board.title }) else { return board }
+            return SerialBoard(key: board.key, title: "\(board.title), \((board.ports[0].path as NSString).lastPathComponent)", ports: board.ports)
+        }
     }
 }
 

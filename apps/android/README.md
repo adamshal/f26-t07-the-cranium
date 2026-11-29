@@ -12,7 +12,7 @@ below, for the team.
 
 ## The new app (0.8.0)
 
-The app is at 0.9.1. From 0.9.0 it answers the console's Offline page (a board's status and a waiting update over Bluetooth, with
+The app is at 0.9.10 (versionCode 47). From 0.9.0 it answers the console's Offline page (a board's status and a waiting update over Bluetooth, with
 the board's own passkey, no cloud: [`docs/mobile-apps.md`](../../docs/mobile-apps.md#offline-mode)), one GATT operation at a
 time. From 0.9.1 the serial console puts `BT_PASSKEY` and `BT_OFFLINE|NEW` on the activity log, never the passkey.
 
@@ -54,7 +54,7 @@ The customer website's pages on a phone, in its words (`core/CustomerText.kt`, h
 | --- | --- |
 | Overview | Online now, boards, firmware, last heard from; the boards; the last week of what they did; the mixes to come. With only an admin signed in: who, and Open admin mode |
 | Devices | Every board on the account, as it last reported. A board's page: its state, firmware (on trial or not), last report, update in plain words, Wi-Fi signal, uptime, location ("Not reported") and since when it is the customer's, and the last 30 days of what it did |
-| Mixes | Sessions, Transitions, Track library, Saved moments: each says "Not built yet", and why |
+| Mixes | Sessions, Transitions, Track library, Saved moments: each says "Needs firmware 1.20.1", and why |
 | Account | The address and name, a password change, two-step sign-in on or off (the setup key in groups of four, Copy the key, and an `otpauth://` link that opens an authenticator app), fingerprint unlock, Sign out |
 | Help | The website's questions and answers |
 
@@ -266,8 +266,9 @@ USB host.
 
 The APK holds the console URL, the login domain, the client ID and the user pool of the account it
 was built for: no password, key or token, and nothing the console's own website does not serve to
-every visitor. Git ignores `*.apk` and `apps/dist/` for local builds; only the newest published build is
-committed there, on purpose, by `apps/fetch-builds.sh`, byte for byte what the console serves. Never
+every visitor. Git ignores `*.apk` and `apps/dist/` for local builds; the build committed there, on purpose, by
+`apps/fetch-builds.sh`, byte for byte what the console served, is 0.8.16: 0.8.21, 0.9.0 and 0.9.1 were published by the release
+workflow and never fetched into git, and no later version has a release tag. Never
 commit `apps/config/cranium.json`, the keystore or its passwords.
 
 ## How it is built
@@ -303,7 +304,7 @@ commit `apps/config/cranium.json`, the keystore or its passwords.
 
 ## What is tested
 
-`./gradlew testDebugUnitTest` runs JVM tests (453 `@Test` methods) of the parts that need no phone: decoding
+`./gradlew testDebugUnitTest` runs JVM tests (521 `@Test` methods) of the parts that need no phone: decoding
 every answer, the wording of every update state, deployment, log entry, event and diagnostic against
 the website's, the serial console's rules, masking and session on virtual time, the fresh sign-in
 rule, URLs, the MCUboot header, the checks on an image, the check before a Bluetooth send, the
@@ -334,7 +335,7 @@ checkout: ACCOUNT_WORDS and SIGN_IN_WORDS are the website's, every word of the c
 found there (but for the few the phone has of its own), and a board's words are those of the
 website's tests.
 
-The new app's shell (`shell/`, 41 of them): the manifest against `apps/shared/bundle-sample.json`, which the
+The new app's shell (`shell/`, 71 of them): the manifest against `apps/shared/bundle-sample.json`, which the
 website's and the iPhone app's tests read too (it reads, its id is its canonical text's, every broken one is
 refused); the store's launch, update, fallback and clean-up rules on a fake console; the bridge's table
 against `apps/shared/bridge.json`, method for method and parameter for parameter, and every refusal of a
@@ -344,6 +345,7 @@ into this very build, read by the app's reader (`BuiltInBundleTest`).
 Sign-in against the real Cognito, the API calls, the fingerprint prompt and the Keystore key,
 Bluetooth, the self-update and the USB serial console take a phone, a deployed stack and a board; so do
 the new app's web view, its bridge from a real page, the API's CORS for its origin and the CSP it sends.
-The stack is deployed (console 2.1.0, with the customer pool), and the release workflow builds and
-publishes the app; no result of the app on an Android phone is recorded in
+The stack is deployed (with the customer pool). The release workflow, which built and published the
+app, is disabled with the rest of GitHub Actions, so the APK is published from a computer with `build-release.sh`
+(`publish.sh`); no result of the app on an Android phone is recorded in
 [`docs/test-results.md`](../../docs/test-results.md) yet.

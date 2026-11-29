@@ -152,6 +152,20 @@ object AuditText {
             "made golden", "tried to make golden", "tried to start a golden promotion", Glyph.SHIELD,
             doneAlone = "started a golden promotion",
         ),
+        // Raspberry Pi images (console 2.30.0): the package described, what arrived checked, a deployment and its end.
+        "firmware.pi_upload" to Action(
+            "uploaded the Pi image", "tried to upload the Pi image", "tried to upload a Pi image", Glyph.UPLOAD,
+        ),
+        "firmware.pi_verify" to Action(
+            "checked the Pi image", "tried to check the Pi image", "tried to check a Pi image", Glyph.SHIELD,
+        ),
+        "deployment.pi_create" to Action(
+            "deployed the Pi image", "tried to deploy the Pi image", "tried to start a Pi deployment", Glyph.SEND,
+            doneAlone = "started a Pi deployment",
+        ),
+        "deployment.pi_cancel" to Action(
+            "cancelled the Pi deployment", "tried to cancel the Pi deployment", "tried to cancel a Pi deployment", Glyph.STOP,
+        ),
         "firmware.notes" to Action(
             "changed the note of", "tried to change the note of", "tried to change the note of a release", Glyph.FILE,
         ),
@@ -351,6 +365,15 @@ object AuditText {
         "golden_unsupported" to "A chosen board’s firmware cannot take a golden promotion: it needs 1.19.3",
         "golden_not_running" to "A chosen board does not run that release",
         "golden_release_too_old" to "Only firmware 1.19.3 and later can become golden",
+        // Raspberry Pi images (handlers/pi-images.mjs).
+        "invalid_header" to "The package header was not 512 bytes in hex",
+        "bad_manifest" to "That is not a Pi image package a board reads",
+        "pi_too_large" to "The Pi image package is larger than one upload or a board’s card takes",
+        "unknown_pi_image" to "There is no such Raspberry Pi image",
+        "pi_not_uploaded" to "The Pi image’s package had not arrived in S3",
+        "pi_package_mismatch" to "What arrived in S3 was not the package that was checked",
+        "pi_image_refused" to "That Pi image was refused when its package was checked",
+        "pi_unsupported" to "A chosen board does not report a Pi image card: it needs firmware 1.20.0 built with --pi",
         "internal_error" to "Something went wrong on the server",
         "invalid_body" to "The request could not be read",
         "invalid_deployment" to "Not a valid deployment ID",
@@ -372,6 +395,8 @@ object AuditText {
         "unauthorized" to "The sign-in was not accepted",
         "unknown_deployment" to "There is no such deployment",
         "unknown_device" to "A board is not registered",
+        "unknown_issue" to "No such issue in this window",
+        "invalid_issue" to "Not a valid issue id",
         "unknown_version" to "There is no such release",
         "image_unavailable" to "The image could not be read; it may have been revoked",
         "image_mismatch" to "The stored image is not the one that was verified",
@@ -428,7 +453,6 @@ object AuditText {
         "incompatible_layout" to "The release is built for another flash layout",
         "invalid_layout_tlv" to "The flash layout in the image was not a positive whole number",
         "invalid_layout" to "The flash layout was not a whole number from 1",
-        "bluetooth_only" to "The board has no Wi-Fi and updates over Bluetooth from a phone",
         "invalid_type" to "Not a board type this console knows",
         "unknown_board" to "The image is for a board type this console does not know",
         "invalid_board_tlv" to "The board type in the image was not one short word",
@@ -444,6 +468,7 @@ object AuditText {
         "invalid_target" to "Not a target of a rollout: boards, a group, a type or the fleet",
         "invalid_types" to "The list of board types and their releases was not valid",
         "invalid_canary" to "The canary was not a whole number from 1 to 5",
+        "invalid_canaryMinutes" to "The canary’s time limit was not a whole number of minutes from 3 to 30",
         "invalid_wave" to "The first wave was not a whole number from 1 to 50 boards",
         "invalid_abortPercent" to "The share of failures to stop at was not a whole number from 1 to 100",
         "invalid_stages" to "The number of stages was not a whole number from 1 to 10",
@@ -554,7 +579,7 @@ object AuditText {
     )
 
     /** The board types (core.js BOARD_LABELS). */
-    val BOARD_LABELS = mapOf("nrf7002dk" to "nRF7002 DK", "nrf5340dk" to "nRF5340 DK")
+    val BOARD_LABELS = mapOf("nrf7002dk" to "nRF7002 DK")
 
     private data class Detail(
         val label: String,

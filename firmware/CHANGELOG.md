@@ -92,6 +92,94 @@ flash and 18,128 of RAM free; its floors in `tools/memory_budgets.json` (`Pi del
 makes) are proposed at 90,112 and 17,920, lowering a floor being the owner's call: details in
 `docs/pi-os-update.md`, "Memory".
 
+## 1.19.7
+
+STATUS with a section the board does not have, such as STATUS|nothing, now lists the board's sections in a buffer as long as HELP's row and never writes past it. Up to 1.19.6, one section more than an nRF7002 DK with the Raspberry Pi link has would have written past it on the serial console's stack; no board has that many yet. Nothing else changes on the board; not yet tried on a board.
+
+`src/console_cmd.c`: `cmd_status()` put that list together in `char names[48]` with `strcat()` and no bound. On the
+nRF7002 DK it takes 41 characters, 44 with the Pi link's ` pi` (#58), and one more section of three letters or more
+would have written past it (review of #403, which saw it under the address sanitizer). It is now `HELP_OPTIONAL_MAX`
++ 1 bytes, 80, filled with a bounded `snprintk()`: never longer than STATUS's arguments in HELP, which put ` or `
+where the list has a space, and cut short rather than overrun if a section were ever left out of HELP. STATUS's
+usage is built from pieces, one for each section only some boards have (`STATUS_BLUETOOTH`, then the Pi link's), so
+a board with several of them has them all in its one row instead of an `#if`/`#elif` row for each combination, and a
+`BUILD_ASSERT` makes every build check that HELP shows it whole. Tests: `console_more_sections_tests` builds
+`test_console_bt_offline.c` again with two sections more than the nRF7002 DK has (` pi diag`, 49 characters), and every
+check there runs with them under the address sanitizer, with a new one that STATUS|nothing names each section whole.
+With `names[48]` and `strcat()` back, that build stops at `stack-buffer-overflow ... WRITE of size 5 ... in strcat`
+in `cmd_status()`; with 48 bytes and the bounded write, 3 of its 205 checks fail (the list cut to ` pi di`); with the
+extra piece left out of the usage, 1 fails (HELP against STATUS); with 25 more characters in `STATUS_BLUETOOTH` the
+build stops at the `BUILD_ASSERT`. 1.19.6's note above says what it does without backticks, and that no build has
+lost the row's end so far (review of #403).
+
+Memory (nRF7002 DK, default, `tools/memory_budget.py`): the application has 37,986 bytes of flash free, 16 more than
+1.19.6, and 932 of RAM, as on 1.19.6 (the list's 32 more bytes are on the console thread's stack while STATUS
+runs), against floors of 37,888 and 900; TF-M has 552 bytes of flash free, MCUboot 12,484 and the network core
+128,912, none of which this changes.
+
+## 1.19.6
+
+HELP on the nRF7002 DK has room for one more STATUS section, so a later release with the Raspberry Pi link can show its pi section there in full. Nothing else changes on the board; not yet tried on a board.
+
+`src/console_cmd.c`: HELP puts a row's optional arguments together as `[<...>]` in `HELP_OPTIONAL_MAX` + 1 bytes,
+80, instead of 64. STATUS's on the nRF7002 DK take 59 characters; with the Pi link's ` or pi` they take 65, and the
+last two, `>]`, would be lost. A comment at STATUS's two rows says that a section only some boards have goes into each
+row whose board has it: every nRF7002 DK has the passkey, so not into an `#elif` after the first row (review of
+#366). Test: `console_bt_offline_tests`, which now includes `console_cmd.c`, checks that every row of HELP has its
+arguments whole as the nRF7002 DK ships, and puts STATUS's row with ` or pi` added through `help_row()`; with 64
+bytes that check fails.
+
+`src/ota/golden_promote.h`, comments only (review of #378): what is not sealed is a promotion whose cancellation AWS
+IoT has applied by the last look, and `golden_promote_on_tick()` also does the restart after the hand-over. Tests:
+`test_golden_promote.c` is also built with `CONFIG_APP_BT_OTA`, as the nRF7002 DK ships (`golden_promote_bt_tests`,
+with stubs of the three calls `ota.c` makes into `bt_ota.c`), with two cases through `ota.c`'s own `ota_bt_enter()`
+and `ota_bt_leave()`: a Bluetooth window opened 10 s after the IN_PROGRESS answer holds the last look off until 20
+idle seconds after it closes, and nothing listed during it or at its close counts as the look; a window opened right
+after the hand-over holds the restart until it closes. With `ota.c` telling `golden_promote.c` that every tick is
+idle, 12 of that build's 120 checks fail, while the build without Bluetooth passes all of its 93.
+
+Memory (nRF7002 DK, default): the application has 37,970 bytes of flash and 932 of RAM free, as on 1.19.5 (the
+wider buffer is on the console thread's stack, 16 bytes more there), against floors of 37,888 and 900; TF-M, the
+network core and MCUboot unchanged.
+
+## 1.19.5
+
+A golden image promotion that is cancelled after the board took it is no longer sealed (#345): the board writes the record for the bootloader only after it has looked at the job once more, 20 s after answering it IN_PROGRESS, and only if the job is still in progress. A revoke now stops a promotion a board has already taken, if AWS IoT has applied the cancellation by that look.
+
+Up to 1.19.4 `src/ota/golden_promote.c` wrote the record into the request sector as it answered the job IN_PROGRESS,
+and restarted 10 s later; the bootloader seals whatever that sector holds at the start, so a cancellation in between
+changed nothing. Now the job is answered IN_PROGRESS with `"step":"settling"` and nothing is written. After
+`LAST_LOOK_SECONDS` (20) with no update and no Bluetooth session the board asks for the next job, as an update does
+before its restart (`ota.c`, `SETTLE_SECONDS`), and asks again every 20 s until it gets an answer. Listed and still in
+progress: the record goes into the request sector and the board restarts within a second. Listed as queued (the
+IN_PROGRESS answer was lost): answered again, and the wait starts again. Anything else, or nothing: the promotion is
+withdrawn, nothing is written, and an update listed instead goes ahead. A listing that arrives before the look, or
+during a Bluetooth session, counts for nothing. A restart before the look seals nothing: the job is listed in progress
+again and taken afresh. What is left is the time from the look to the restart, as for an update; AWS IoT applies a
+forced cancellation 5 to 15 s after it is asked for, so a revoke has to come about that long before the look. A
+promotion that is sealed is answered SUCCEEDED with `"step":"sealed"`.
+
+`ota.c` no longer closes a promotion it has only taken, so that the look's answer gets through, and hands every
+listing to `golden_promote.c` while one waits (`golden_promote_on_job()` now says whether its answer ended the job).
+Memory (nRF7002 DK, default): the application has 37,970 bytes of flash and 932 of RAM free (38,146 and 932 on
+1.19.4), so this takes 176 bytes of flash and no RAM; every floor holds. Tests:
+`firmware/tests/host/test_golden_promote.c` (the real `ota.c` and `golden_promote.c` on a fake of the two golden
+sectors; on 1.19.4's code 44 of its 93 checks fail), and a simulated-board run with a scenario of a revoke after the
+board took the promotion, `test_a_revoke_after_the_board_took_the_promotion_stops_it_345` (a local patch when this
+merged; the board simulator's pull request, #379, adds it to `firmware/tests/host/sim/test_board_sim.py`).
+
+## 1.19.4
+
+HELP on the nRF7002 DK lists every section STATUS can show: device, wifi, cloud, certs, bluetooth and update. It listed only device, bluetooth and update, the nRF5340 DK's list, ever since offline mode brought the board's own passkey with it. Nothing else changes; not yet tried on a board.
+
+`src/console_cmd.c`: STATUS's usage under `CONFIG_APP_BT_STATIC_PASSKEY` gives the sections in the order of
+`status_sections` (#327, from the review of #314). Test: `console_bt_offline_tests` reads HELP, built the way the
+nRF7002 DK ships, and checks that `BT_PASSKEY` and `BT_OFFLINE` are listed and that STATUS's arguments are exactly
+the sections STATUS itself names, `certs` and `bluetooth` among them; without the fix it fails.
+
+Memory (nRF7002 DK, default): application 38,146 bytes of flash and 932 of RAM free (38,178 and 932 in 1.19.3, so the
+longer usage costs 32 bytes of flash), against floors of 37,888 and 900; TF-M, the network core and MCUboot unchanged.
+
 ## 1.19.3
 
 Golden image promotion, not yet tried on a board: the golden image can be replaced over the air with a record signed by the offline golden key, from the console's Make golden. The board seals only a release it runs and has confirmed, and never an older golden image. Needs this version's bootloader, which takes one debug-port flash; the gesture works as before.
