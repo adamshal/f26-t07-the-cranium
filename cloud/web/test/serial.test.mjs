@@ -597,7 +597,12 @@ test(
   () => {
     // All of status_sections, the passkey build's too: the nRF7002 DK ships with a passkey of its own (offline
     // mode), so its STATUS has a bluetooth section, and firmware 1.19.4's HELP names all six. The page offered five.
-    const source = readFileSync(new URL('console_cmd.c', FIRMWARE), 'utf8');
+    // Not the Raspberry Pi link's section (firmware 1.20.0, #58): only a board wired to a Pi has it, and the page
+    // does not offer it yet.
+    const source = readFileSync(new URL('console_cmd.c', FIRMWARE), 'utf8').replace(
+      /#if defined\(CONFIG_APP_PI_LINK\)[\s\S]*?#endif/g,
+      ''
+    );
     const table = /status_sections\[\]\s*=\s*\{([\s\S]*?)\n\};/.exec(source)[1];
     const sections = [...table.matchAll(/\{\s*"([a-z]+)",\s*print_\w+\s*\}/g)].map(([, name]) => name);
     assert.deepEqual(sections, ['device', 'wifi', 'cloud', 'certs', 'bluetooth', 'update']);

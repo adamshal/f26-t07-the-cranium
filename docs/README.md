@@ -24,6 +24,8 @@ demonstrations (3.5 to 3.7), which are in [`demonstrations.md`](demonstrations.m
 | [`memfault.md`](memfault.md) | Memfault: crashes, reboots and fleet metrics, sent over the AWS IoT connection |
 | [`own-observability.md`](own-observability.md) | Our own Memfault: Issues and Vitals built from what the boards already send, and the plan for coredumps, heartbeat metrics, logs and the rest |
 | [`raspberry-pi-ota.md`](raspberry-pi-ota.md) | The Raspberry Pi's operating system and its over-the-air updates |
+| [`pi-delta-update.md`](pi-delta-update.md) | Pi updates through the board: only the changed blocks, the SD card, and the SPI protocol the Pi's side implements (firmware 1.20.0, on #58) |
+| [`pi-os-update.md`](pi-os-update.md) | The Pi's own A/B updates with tryboot through the board: the file on the SD card, the Pi's requests and status, the job's result (firmware 1.20.0, on #58) |
 
 ## Boards
 

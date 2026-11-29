@@ -183,7 +183,7 @@ class TheProjectsFloors(unittest.TestCase):
         # Configurations of the firmware job on open pull requests, by their names in those PRs' ci.yml,
         # so that their first run finds floors. Once such a job is on main it is in the matrix as well,
         # and this still passes; take its name out of here then.
-        coming = {"Pi image updates"}  # #165, the Raspberry Pi work
+        coming = {"Pi delta updates"}  # the Pi build, scripts/firmware/build.sh --pi (#58); not in ci.yml
         workflow = (REPO / ".github" / "workflows" / "ci.yml").read_text()
         job = workflow.split("\n  firmware:\n", 1)[1].split("\n  # A release of firmware", 1)[0]
         in_matrix = set(re.findall(r"^ +- configuration: (.+)$", job, re.MULTILINE)) - ON_ICE
@@ -198,8 +198,9 @@ class TheProjectsFloors(unittest.TestCase):
         # 1000 bytes of RAM until golden image promotion (firmware 1.19.3, #216), which takes 72: 900 since.
         self.assertGreaterEqual(floors["app"]["ram_free_min"], 900)
         # 40 KiB until offline Bluetooth mode (firmware 1.19.1, #127), which takes about 4.5 KB: 39.5 KiB
-        # then, and 37 KiB since golden image promotion, which takes about 2.6 KB.
-        self.assertGreaterEqual(floors["app"]["flash_free_min"], 37 * 1024)
+        # then, 37 KiB since golden image promotion, which takes about 2.6 KB, and 32 KiB since the Pi
+        # message link (#58), which takes about 4.9 KB.
+        self.assertGreaterEqual(floors["app"]["flash_free_min"], 32 * 1024)
         # The bootloader: 14 KiB free until golden image promotion took about 2.7 KB, 12 KiB since.
         self.assertGreaterEqual(floors["mcuboot"]["flash_free_min"], 12 * 1024)
         self.assertGreaterEqual(floors["tfm"]["flash_free_min"], 500)

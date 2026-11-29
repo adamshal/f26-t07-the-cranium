@@ -16,7 +16,7 @@ BUILD := build
 CC ?= cc
 SANITIZE := -fsanitize=address,undefined -fno-sanitize-recover=undefined
 # The firmware's sources are in folders under src/, each on the include path, as in its CMakeLists.txt.
-SRC_DIRS := $(SRC) $(addprefix $(SRC)/,bt cloud mflt ota policy)
+SRC_DIRS := $(SRC) $(addprefix $(SRC)/,bt cloud mflt ota pi policy)
 CFLAGS := -std=c11 -O1 -g $(SANITIZE) $(addprefix -I,$(SRC_DIRS)) -Istubs -I$(CJSON_DIR)
 WARNINGS := -Wall -Wextra -Werror
 
@@ -30,6 +30,8 @@ CONSOLE_SOURCES := $(SRC)/console_cmd.c $(SRC)/console_parser.c $(SRC)/console_s
 CONSOLE_HEADERS := $(wildcard $(addsuffix /*.h,$(SRC_DIRS))) console_fakes.h
 
 .PHONY: test clean
+# The Pi update suites, as a prerequisite-only rule of their own so that the list above stays as it is.
+test: $(BUILD)/pi_delta_tests $(BUILD)/pi_delta_harness $(BUILD)/ota_pi_tests $(BUILD)/pi_rx_frames_tests $(BUILD)/pi_rx_frames_delta_tests $(BUILD)/app_pi_tests $(BUILD)/pi_os_tests $(BUILD)/pi_delta_ota_tests
 test: $(BUILD)/host_tests $(BUILD)/console_tests $(BUILD)/console_output_tests $(BUILD)/app_tests $(BUILD)/console_sim \
 		$(BUILD)/ui_tests $(BUILD)/golden_policy_tests $(BUILD)/bt_ota_policy_tests $(BUILD)/bt_status_tests \
 		$(BUILD)/bt_ota_tests $(BUILD)/ota_bt_tests $(BUILD)/ota_bt_no_consent_tests $(BUILD)/ota_bt_no_confirm_tests \
@@ -42,7 +44,7 @@ test: $(BUILD)/host_tests $(BUILD)/console_tests $(BUILD)/console_output_tests $
 		$(BUILD)/bt_passkey_policy_tests $(BUILD)/bt_passkey_tests $(BUILD)/bt_ota_passkey_tests \
 		$(BUILD)/console_bt_offline_tests $(BUILD)/console_more_sections_tests $(BUILD)/sessions_tests \
 		$(BUILD)/bt_offline_tests $(BUILD)/golden_record_tests \
-		$(BUILD)/golden_promote_tests $(BUILD)/golden_promote_bt_tests
+		$(BUILD)/golden_promote_tests $(BUILD)/golden_promote_bt_tests $(BUILD)/pi_rx_tests
 	./$(BUILD)/host_tests
 	./$(BUILD)/console_tests
 	./$(BUILD)/console_output_tests
@@ -83,6 +85,14 @@ test: $(BUILD)/host_tests $(BUILD)/console_tests $(BUILD)/console_output_tests $
 	./$(BUILD)/console_bt_offline_tests
 	./$(BUILD)/console_more_sections_tests
 	./$(BUILD)/sessions_tests
+	./$(BUILD)/pi_rx_tests
+	./$(BUILD)/pi_delta_tests
+	./$(BUILD)/pi_os_tests
+	./$(BUILD)/pi_delta_ota_tests
+	./$(BUILD)/ota_pi_tests
+	./$(BUILD)/pi_rx_frames_tests
+	./$(BUILD)/pi_rx_frames_delta_tests
+	./$(BUILD)/app_pi_tests
 
 $(BUILD)/cJSON.o: $(CJSON_DIR)/cJSON.c
 	@mkdir -p $(BUILD)
@@ -97,6 +107,77 @@ $(BUILD)/base64.o: $(ZEPHYR_BASE)/lib/utils/base64.c
 $(BUILD)/sessions_tests: test_sessions.c $(SRC)/cloud/sessions.c $(SRC)/cloud/sessions.h $(SRC)/cloud/cloud.h
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(WARNINGS) -o $@ test_sessions.c $(SRC)/cloud/sessions.c
+
+# What the board does with a message's text from the Raspberry Pi (src/pi/pi_rx.c): control characters and
+# bytes that are not valid UTF-8 become '?', and a message is not cut inside a character. It needs nothing
+# but the C library.
+$(BUILD)/pi_rx_tests: test_pi_rx.c $(SRC)/pi/pi_rx.c $(SRC)/pi/pi_rx.h $(SRC)/pi/pi_frame.c $(SRC)/pi/pi_frame.h
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(WARNINGS) -I$(SRC)/pi -o $@ test_pi_rx.c $(SRC)/pi/pi_rx.c $(SRC)/pi/pi_frame.c
+
+# From 1.20.0, Raspberry Pi delta updates (src/pi/, docs/pi-delta-update.md): the manifest and the card's
+# formats, the update against a card in memory that loses power at every write in turn, is pulled out or
+# fails, and a server that drops the connection or sends wrong bytes; every request of the Pi's link, the
+# malformed ones too; and the "pi_delta" job document, with CONFIG_APP_PI_DELTA as a Pi build has it.
+PI_DELTA_SOURCES := $(SRC)/pi/pi_frame.c $(SRC)/pi/pi_rx.c $(SRC)/pi/pi_sha256.c $(SRC)/pi/pi_delta_fmt.c \
+	$(SRC)/pi/pi_card.c $(SRC)/pi/pi_delta.c $(SRC)/pi/pi_dlink.c $(SRC)/pi/pi_http.c $(SRC)/pi/pi_os.c
+PI_DELTA_HEADERS := $(wildcard $(SRC)/pi/*.h) pi_delta_fakes.h
+$(BUILD)/pi_delta_tests: test_pi_delta.c pi_delta_fakes.c $(PI_DELTA_SOURCES) $(PI_DELTA_HEADERS) \
+		$(SRC)/ota/ota_job.c $(SRC)/ota/ota_job.h $(SRC)/ota/version.c $(BUILD)/cJSON.o
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(WARNINGS) -DCONFIG_APP_PI_DELTA=1 -o $@ test_pi_delta.c pi_delta_fakes.c \
+		$(PI_DELTA_SOURCES) $(SRC)/ota/ota_job.c $(SRC)/ota/version.c $(BUILD)/cJSON.o -lm
+
+# From 1.20.0, Raspberry Pi OS updates with A/B slots and tryboot (src/pi/pi_os.c, docs/pi-os-update.md): the
+# file area's header and its place on the card, the download with a power cut at each write in turn, a lost
+# connection, a withdrawn job, a bad SHA-256, a card that fails; every file request of the Pi's link, the
+# malformed ones too; what a job decides and reports from the Pi's result and status; the heartbeat's "os"
+# part; and the "pi_os" job document.
+$(BUILD)/pi_os_tests: test_pi_os.c pi_delta_fakes.c $(PI_DELTA_SOURCES) $(PI_DELTA_HEADERS) \
+		$(SRC)/ota/ota_job.c $(SRC)/ota/ota_job.h $(SRC)/ota/version.c $(BUILD)/cJSON.o
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(WARNINGS) -DCONFIG_APP_PI_DELTA=1 -o $@ test_pi_os.c pi_delta_fakes.c \
+		$(PI_DELTA_SOURCES) $(SRC)/ota/ota_job.c $(SRC)/ota/version.c $(BUILD)/cJSON.o -lm
+# The board's glue for both kinds of Pi update (src/pi/pi_delta_ota.c), the real source with the card in memory,
+# a cloud that records the job's reports, no network, and the update's thread run until it waits: a pi_os job
+# whose download keeps failing ends after CONFIG_APP_PI_DELTA_DOWNLOAD_ATTEMPTS calls, after a delta job too; a
+# card swapped while a file is offered gives neither its file nor its result to the job.
+PI_DELTA_OTA_DEFINES := -DCONFIG_APP_PI_DELTA=1 -DCONFIG_APP_PI_DELTA_MAX_BLOCKS=256 \
+	-DCONFIG_APP_PI_DELTA_RUN_BLOCKS=16 -DCONFIG_APP_PI_DELTA_DOWNLOAD_ATTEMPTS=10 \
+	-DCONFIG_APP_PI_DELTA_HTTP_BUF=1024 -DCONFIG_APP_PI_DELTA_HTTP_TIMEOUT_S=30 \
+	-DCONFIG_APP_PI_DELTA_STACK_SIZE=5120 -DCONFIG_APP_PI_DELTA_PRIORITY=10 \
+	-DCONFIG_APP_DOWNLOAD_SEC_TAG=202 -DCONFIG_APP_LOG_LEVEL=0
+$(BUILD)/pi_delta_ota_tests: test_pi_delta_ota.c $(SRC)/pi/pi_delta_ota.c pi_delta_fakes.c $(PI_DELTA_SOURCES) \
+		$(PI_DELTA_HEADERS) stubs/zephyr/net/socket.h stubs/host_ota.h $(BUILD)/cJSON.o
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(WARNINGS) $(PI_DELTA_OTA_DEFINES) -o $@ test_pi_delta_ota.c pi_delta_fakes.c \
+		$(PI_DELTA_SOURCES) $(BUILD)/cJSON.o -lm
+# The Pi message link's receiver (src/pi/pi_rx.c, docs/pi-link.md) sorting frames by type, as every build
+# without Pi delta updates has it, and with them, where their requests go to pi_dlink.c and everything else
+# stays as it was. (pi_rx_tests, above, is #58's test of the text in a message.)
+$(BUILD)/pi_rx_frames_tests: test_pi_rx_frames.c $(SRC)/pi/pi_rx.c $(SRC)/pi/pi_frame.c $(SRC)/pi/pi_rx.h $(SRC)/pi/pi_frame.h
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(WARNINGS) -o $@ test_pi_rx_frames.c $(SRC)/pi/pi_rx.c $(SRC)/pi/pi_frame.c
+$(BUILD)/pi_rx_frames_delta_tests: test_pi_rx_frames.c $(SRC)/pi/pi_rx.c $(SRC)/pi/pi_frame.c $(SRC)/pi/pi_rx.h $(SRC)/pi/pi_frame.h
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(WARNINGS) -DCONFIG_APP_PI_DELTA=1 -o $@ test_pi_rx_frames.c $(SRC)/pi/pi_rx.c $(SRC)/pi/pi_frame.c
+
+# The same code as a program for firmware/tests/hil/test_pi_delta.py: it runs an update from a package that
+# tools/pi_image.py built and signed (checked with MCUboot's own ECDSA, tinycrypt, against the key it is
+# given), onto a card image in a file, and then answers the Pi's frames on stdin and stdout, which
+# tools/pi_delta_sim.py sends as the Pi would.
+TINYCRYPT := $(ZEPHYR_BASE)/../bootloader/mcuboot/ext/tinycrypt/lib
+TINYCRYPT_SOURCES := $(TINYCRYPT)/source/ecc.c $(TINYCRYPT)/source/ecc_dsa.c $(TINYCRYPT)/source/sha256.c \
+	$(TINYCRYPT)/source/utils.c
+TINYCRYPT_OBJECTS := $(patsubst $(TINYCRYPT)/source/%.c,$(BUILD)/tinycrypt/%.o,$(TINYCRYPT_SOURCES))
+$(BUILD)/tinycrypt/%.o: $(TINYCRYPT)/source/%.c
+	@mkdir -p $(BUILD)/tinycrypt
+	$(CC) $(CFLAGS) -I$(TINYCRYPT)/include -c -o $@ $<
+$(BUILD)/pi_delta_harness: pi_delta_harness.c pi_delta_fakes.c $(PI_DELTA_SOURCES) $(PI_DELTA_HEADERS) $(TINYCRYPT_OBJECTS) \
+		$(BUILD)/cJSON.o
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(WARNINGS) -DCONFIG_APP_PI_DELTA=1 -I$(TINYCRYPT)/include -o $@ pi_delta_harness.c \
+		pi_delta_fakes.c $(PI_DELTA_SOURCES) $(TINYCRYPT_OBJECTS) $(BUILD)/cJSON.o -lm
 
 $(BUILD)/host_tests: test_main.c $(SRC)/ota/ota_job.c $(SRC)/ota/ota_outcome.c $(SRC)/ota/version.c $(BUILD)/cJSON.o
 	$(CC) $(CFLAGS) $(WARNINGS) -o $@ $^ -lm
@@ -116,6 +197,14 @@ $(BUILD)/app_tests: test_app.c $(SRC)/main.c $(SRC)/net.c $(SRC)/diag.c $(SRC)/s
 		$(CONSOLE_HEADERS)
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(WARNINGS) $(CONSOLE_DEFINES) -o $@ test_app.c $(SRC)/policy/stuck_policy.c $(SRC)/policy/join_policy.c
+
+# main.c in a Pi build (CONFIG_APP_PI_DELTA, from 1.20.0): the heartbeat carries the SD card after its
+# uptime, against a fake of pi_delta_ota_report(), and goes without it when the card cannot be read.
+$(BUILD)/app_pi_tests: test_app.c $(SRC)/main.c $(SRC)/net.c $(SRC)/diag.c $(SRC)/stuck.c $(SRC)/policy/stuck_policy.c $(SRC)/policy/join_policy.c \
+		$(CONSOLE_HEADERS) $(PI_DELTA_HEADERS) $(BUILD)/cJSON.o
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(WARNINGS) $(CONSOLE_DEFINES) -DCONFIG_APP_PI_DELTA=1 -o $@ test_app.c $(SRC)/policy/stuck_policy.c \
+		$(SRC)/policy/join_policy.c $(BUILD)/cJSON.o -lm
 
 # cloud.c, included by its test to get at the AWS IoT library's callback and the connection's work,
 # against a fake of that library: what the console's MQTT command counts, and the topics it lists.
@@ -278,6 +367,11 @@ $(BUILD)/ota_bt_tests: $(OTA_DEPS)
 $(BUILD)/ota_bt_no_consent_tests: $(OTA_DEPS)
 	@mkdir -p $(BUILD)
 	$(CC) $(CFLAGS) $(WARNINGS) $(COMPAT_DEFINES) -DTEST_NO_CONSENT=1 -o $@ $(OTA_SOURCES)
+
+# From 1.20.0, a Pi build (CONFIG_APP_PI_DELTA): which jobs ota.c hands to the Pi side, against a fake of it.
+$(BUILD)/ota_pi_tests: $(OTA_DEPS)
+	@mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) $(WARNINGS) $(COMPAT_DEFINES) -DTEST_NO_CONSENT=1 -DCONFIG_APP_PI_DELTA=1 -o $@ $(OTA_SOURCES)
 
 $(BUILD)/ota_bt_no_confirm_tests: $(OTA_DEPS)
 	@mkdir -p $(BUILD)

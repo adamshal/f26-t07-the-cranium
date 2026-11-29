@@ -110,6 +110,19 @@ target_sources_ifndef(CONFIG_APP_CONSOLE app PRIVATE src/log_discard.c)
 # The driver's recovery would power the chip back up, so the timer under test would never fire.
 target_sources_ifdef(CONFIG_APP_TEST_FAULT_WIFI_DEAD app PRIVATE src/fault_wifi.c)
 target_sources_ifdef(CONFIG_APP_BOOT_DIARY app PRIVATE src/boot_diary.c)
+# From 1.20.0: Raspberry Pi delta updates through the SD card, over the Pi's SPI link below (docs/pi-delta-update.md),
+# and the Pi's own A/B updates with tryboot, one file through the same card and link (docs/pi-os-update.md).
+target_sources_ifdef(CONFIG_APP_PI_DELTA app PRIVATE
+  src/pi/pi_card.c
+  src/pi/pi_card_disk.c
+  src/pi/pi_delta.c
+  src/pi/pi_delta_fmt.c
+  src/pi/pi_delta_ota.c
+  src/pi/pi_dlink.c
+  src/pi/pi_http.c
+  src/pi/pi_os.c
+  src/pi/pi_sha256.c
+)
 target_sources_ifdef(CONFIG_APP_CLOUD_EVENTS app PRIVATE src/cloud/cloud_events.c)
 target_sources_ifdef(CONFIG_APP_LOCATION app PRIVATE src/cloud/location.c)
 target_sources_ifdef(CONFIG_APP_SESSIONS app PRIVATE src/cloud/sessions.c)
@@ -138,6 +151,13 @@ if(CONFIG_APP_MEMFAULT AND (CONFIG_MEMFAULT_HTTP_ENABLE OR NOT CONFIG_MEMFAULT_N
                       "image (CONFIG_MEMFAULT_HTTP_ENABLE, CONFIG_MEMFAULT_NCS_PROJECT_KEY)")
 endif()
 
+# The SPI link from the Raspberry Pi (docs/pi-link.md).
+target_sources_ifdef(CONFIG_APP_PI_LINK app PRIVATE
+  src/pi/pi_frame.c
+  src/pi/pi_link.c
+  src/pi/pi_rx.c
+)
+
 zephyr_linker_sources_ifdef(CONFIG_LOG SECTIONS src/log_backend_check.ld)
 
 # The sources are grouped in folders under src/ (src/README.md); each folder is on the include path, so
@@ -148,6 +168,7 @@ target_include_directories(app PRIVATE
   src/cloud
   src/mflt
   src/ota
+  src/pi
   src/policy
   sysbuild/mcuboot/golden/src
 )

@@ -4,9 +4,15 @@
 # Format: KEY=value or KEY="value", one per line, # for comments. $HOME and ~ are expanded.
 # The scripts in bin/ read it with bash, so it is bash: MIXXX_ARGS may be an array.
 
-# Mixxx's settings folder (mixxx.cfg, mixxx.log, mixxxdb.sqlite, controllers/). Anything other
-# than ~/.mixxx makes bin/cranium-mixxx pass it to Mixxx as --settings-path.
-MIXXX_DIR="$HOME/.mixxx"
+# Mixxx's settings folder (mixxx.cfg, mixxx.log, mixxxdb.sqlite, controllers/). The default is the
+# profile CRANIUM Mix (github.com/adamshal/cranium-mix) runs with on the Pi: its launcher,
+# /usr/local/bin/cranium-launch, sets NAUTICMIXXX_PROFILE to it. For a stock Mixxx, ~/.mixxx.
+MIXXX_DIR="$HOME/.cranium-nauticmixxx"
+
+# The Mixxx that bin/cranium-mixxx starts: CRANIUM Mix's NauticMixxx where it is installed, else
+# the system's mixxx. (On the CRANIUM appliance, cranium-launch starts it, not bin/cranium-mixxx:
+# pi/README.md, "With CRANIUM Mix", says what it must be started with.)
+MIXXX_BIN=/opt/cranium/nauticmixxx/bin/nauticmixxx
 
 # How bin/cranium-mixxx starts Mixxx:
 #   native   mixxx itself, with the sound API chosen in its preferences (PipeWire, ALSA, ...)
@@ -30,3 +36,9 @@ CRANIUM_HEARTBEAT=10
 
 # messages.jsonl is moved to messages.jsonl.1 (replacing the one before) when it reaches this many MB.
 CRANIUM_MESSAGES_MAX_MB=10
+
+# The SPI link to the nRF7002 DK (bin/cranium-link, docs/pi-link.md): /dev/spidev<bus>.<device>,
+# its clock in Hz, and the GPIO number of the board's READY pin.
+CRANIUM_SPI=0.0
+CRANIUM_SPI_HZ=1000000
+CRANIUM_READY_GPIO=25

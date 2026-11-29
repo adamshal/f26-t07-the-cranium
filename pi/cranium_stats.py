@@ -2,7 +2,7 @@
 """Cranium play-stats dashboard, built from Mixxx's own play history.
 
 Mixxx records every track that becomes audible on the main mix in "History"
-playlists (Playlists.hidden = 2) inside ~/.mixxx/mixxxdb.sqlite. This script
+playlists (Playlists.hidden = 2) inside mixxxdb.sqlite in Mixxx's settings folder (~/.cranium-nauticmixxx). This script
 reads that database read-only (safe while Mixxx is running) and renders a
 self-contained HTML dashboard: top tracks, top artists, genres, BPM, play
 time, sessions, and recent plays.
@@ -30,7 +30,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import cranium_mixxxdb
 
-DEFAULT_MIXXX_DIR = os.path.expanduser("~/.mixxx")
+DEFAULT_MIXXX_DIR = os.path.expanduser("~/.cranium-nauticmixxx")
 # The served page reads the database at most this often, however many requests come in.
 CACHE_SECONDS = 10
 
@@ -292,7 +292,8 @@ def make_handler(cache, refresh):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--mixxx-dir", default=DEFAULT_MIXXX_DIR,
-                    help="Mixxx's settings folder, as given to Mixxx's --settings-path (default ~/.mixxx)")
+                    help="Mixxx's settings folder, as given to Mixxx's --settings-path "
+                         "(default ~/.cranium-nauticmixxx, CRANIUM Mix's profile)")
     ap.add_argument("--db", help="Mixxx's database (default MIXXX_DIR/mixxxdb.sqlite)")
     ap.add_argument("--out", default="cranium_dashboard.html", help="HTML output path")
     ap.add_argument("--json", action="store_true", help="print stats as JSON instead of HTML")

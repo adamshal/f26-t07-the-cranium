@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Cranium step 1: collect Mixxx metrics and turn them into JSON.
 
-Reads (in Mixxx's settings folder, ~/.mixxx unless --mixxx-dir says otherwise)
+Reads (in Mixxx's settings folder, ~/.cranium-nauticmixxx unless --mixxx-dir says otherwise)
   mixxx.log        CRANIUM_METRICS lines written by the Cranium Metrics mapping (1/s)
   mixxxdb.sqlite   Mixxx play history (title/artist of each new track)
 
@@ -291,8 +291,9 @@ def positive_mb(text):
 
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--mixxx-dir", default=os.path.join(HOME, ".mixxx"),
-                    help="Mixxx's settings folder, as given to Mixxx's --settings-path (default ~/.mixxx)")
+    ap.add_argument("--mixxx-dir", default=os.path.join(HOME, ".cranium-nauticmixxx"),
+                    help="Mixxx's settings folder, as given to Mixxx's --settings-path "
+                         "(default ~/.cranium-nauticmixxx, CRANIUM Mix's profile)")
     ap.add_argument("--log", help="Mixxx's log (default MIXXX_DIR/mixxx.log)")
     ap.add_argument("--db", help="Mixxx's database (default MIXXX_DIR/mixxxdb.sqlite)")
     ap.add_argument("--out-dir", default=os.path.join(HOME, ".cranium"))

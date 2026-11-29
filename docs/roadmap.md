@@ -51,9 +51,9 @@ after it on `main` are merged and not deployed yet ([`versions.md`](versions.md)
   restarting, and a deployment of several boards from the API goes to a canary first ([`fleet.md`](fleet.md)).
 - **Raspberry Pi images** (#288, console 2.30.0, apps 0.9.2, desktop 0.1.16): the Firmware page uploads a Pi image package,
   checks it as a board does and deploys it as `pi_delta` jobs to the nRF7002 DKs wired to a Pi. The board side is still in
-  review, in draft pull request #321 ([`raspberry-pi-ota.md`](raspberry-pi-ota.md)).
+  review, in pull request #58 ([`raspberry-pi-ota.md`](raspberry-pi-ota.md)).
 - **Plays** (#283, console 2.29.0): what each board played from its Pi, on its page and in the customer's Mixes. No board
-  sends them yet: firmware 1.20.1 is the draft pull request #322 ([`customer-data.md`](customer-data.md)).
+  sends them yet: firmware 1.20.0 in pull request #58 does ([`customer-data.md`](customer-data.md)).
 - **Golden image promotion over the air** (firmware 1.19.3, console 2.27.7): the golden image in external flash can be
   replaced with a record signed by an offline key, from Make golden on the Firmware page. It needs 1.19.3's bootloader,
   which takes one flash through the debug port. The owner's nRF7002 DK has run 1.19.3 with that bootloader since
@@ -87,9 +87,11 @@ after it on `main` are merged and not deployed yet ([`versions.md`](versions.md)
 Open pull requests, in review; none of it is on `main` yet.
 
 - **The board simulator** (#335): the real firmware on a simulated nRF7002 DK, headless and in the console.
-- **Raspberry Pi updates, the board's side** (drafts #321, #322 and #323): the nRF7002 DK passes on only the changed blocks
-  of a Pi image (firmware 1.20.0), sends each track the Pi plays as a play (1.20.1), and Demetrius's tryboot design
-  (1.20.2), on top of his Pi link over SPI (#58), which is open for review.
+- **Raspberry Pi updates through the board, and plays** (firmware 1.20.0, on Demetrius's Pi link over SPI, #58, which
+  took in the closed drafts #321, #322 and #323): the nRF7002 DK keeps the Pi's image on an SD card and downloads only
+  the blocks that changed ([pi-delta-update.md](pi-delta-update.md)), carries the Pi's own A/B updates with tryboot
+  ([pi-os-update.md](pi-os-update.md)), and sends each track the Pi plays to the cloud, in the build for a board wired
+  to a Pi. Waits on a board test, the Pi's side (his `cranium-update fetch`) and review.
 - **A Bluetooth relay for the cloud connection** (drafts #362 and #363, which replaced #324 and #353): a board with no
   Wi-Fi for a minute carries its own TLS connection to its own endpoint through a paired phone (firmware 1.21.0, and the
   apps).
@@ -109,7 +111,7 @@ Open pull requests, in review; none of it is on `main` yet.
 4. Push notifications for board events, then home-screen widgets and Live Activities (needs the Apple and Firebase keys).
 5. Sessions and tracks sent from the board, so that Now playing and the play times are real, replacing the customer site's
    demo and its import journal ([`customer-data.md`](customer-data.md)). The console takes them already (sessions from
-   2.23.0, plays from 2.29.0); it waits for firmware 1.20.1 (#322) and the Pi link (#58).
+   2.23.0, plays from 2.29.0); it waits for firmware 1.20.0 and the Pi link (#58).
 
 These plans carry no console numbers: each takes the next one when it is made.
 

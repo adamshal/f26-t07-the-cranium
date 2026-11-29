@@ -32,6 +32,9 @@
 #if defined(CONFIG_APP_SESSIONS)
 #include "sessions.h"
 #endif
+#if defined(CONFIG_APP_PI_LINK)
+#include "pi_link.h"
+#endif
 #include "stuck.h"
 #include "version.h"
 
@@ -72,11 +75,17 @@
 #else
 #define STATUS_BLUETOOTH ""
 #endif
+#if defined(CONFIG_APP_PI_LINK)
+#define STATUS_PI " or pi"
+#else
+#define STATUS_PI ""
+#endif
 #if !defined(STATUS_USAGE_EXTRA)
 #define STATUS_USAGE_EXTRA ""
 #endif
 #define STATUS_USAGE                                                                               \
-	"STATUS[|<device or wifi or cloud or certs" STATUS_BLUETOOTH " or update" STATUS_USAGE_EXTRA ">]"
+	"STATUS[|<device or wifi or cloud or certs" STATUS_BLUETOOTH " or update" STATUS_PI          \
+	STATUS_USAGE_EXTRA ">]"
 
 /* HELP shows it as "[<...>]": without "STATUS[|", with "[" again. Every build checks that it fits. */
 BUILD_ASSERT(sizeof(STATUS_USAGE) - sizeof("STATUS[|") + 1 <= HELP_OPTIONAL_MAX,
@@ -917,6 +926,52 @@ static void print_bluetooth(void)
 }
 #endif
 
+#if defined(CONFIG_APP_PI_LINK)
+/* The SPI link from the Raspberry Pi (src/pi/pi_link.h). */
+static void print_pi(void)
+{
+	struct pi_link_view pi;
+	char state[48];
+	/* On the console task's stack: RAM is short on this board. */
+	char last[PI_LINK_KEPT_MAX + 1];
+
+	pi_link_get_view(&pi);
+	if (!pi.running) {
+		(void)snprintk(state, sizeof(state), "not running (error %d)", pi.error);
+	} else if (pi.error != 0) {
+		(void)snprintk(state, sizeof(state), "not armed (error %d), trying again", pi.error);
+	} else if (pi.since_frame_ms < 0) {
+		(void)snprintk(state, sizeof(state), "waiting for the Pi");
+	} else {
+		uint32_t tenths = (uint32_t)MIN(pi.since_frame_ms / 100, (int64_t)UINT32_MAX);
+
+		(void)snprintk(state, sizeof(state), "%s (last frame %u.%us ago)",
+			       pi.since_frame_ms > 30000 ? "quiet" : "up", (unsigned int)(tenths / 10),
+			       (unsigned int)(tenths % 10));
+	}
+	console_reply_line("%-14s %s", "pi link", state);
+	console_reply_line("%-14s %u", "pi messages", (unsigned int)pi.delivered);
+	console_reply_line("%-14s %u", "pi repeats", (unsigned int)pi.duplicates);
+	console_reply_line("%-14s %u", "pi polls", (unsigned int)pi.polls);
+	console_reply_line("%-14s %u (crc %u)", "pi bad frames", (unsigned int)pi.bad,
+			   (unsigned int)pi.bad_crc);
+#if defined(CONFIG_APP_PI_DELTA)
+	/* Pi delta updates' requests on the same link (src/pi/pi_dlink.h). */
+	console_reply_line("%-14s %u answered, %u refused", "pi delta",
+			   (unsigned int)pi.delta_answered, (unsigned int)pi.delta_refused);
+#endif
+#if defined(CONFIG_APP_PI_PLAYS)
+	/* Each np to the cloud as a play (pi_link_plays_on_tick()). */
+	console_reply_line("%-14s %u sent, %u skipped, %u failed", "pi plays", (unsigned int)pi.plays_sent,
+			   (unsigned int)pi.plays_skipped, (unsigned int)pi.plays_failed);
+#endif
+	pi_link_get_last(PI_LINK_NP, last, sizeof(last));
+	console_reply_line("%-14s %s", "pi last np", last[0] != '\0' ? last : "none");
+	pi_link_get_last(PI_LINK_HB, last, sizeof(last));
+	console_reply_line("%-14s %s", "pi last hb", last[0] != '\0' ? last : "none");
+}
+#endif
+
 static const struct {
 	const char *name;
 	void (*print)(void);
@@ -929,6 +984,9 @@ static const struct {
 	{ "bluetooth", print_bluetooth },
 #endif
 	{ "update", print_update },
+#if defined(CONFIG_APP_PI_LINK)
+	{ "pi", print_pi },
+#endif
 #if defined(STATUS_SECTIONS_EXTRA)
 	STATUS_SECTIONS_EXTRA
 #endif

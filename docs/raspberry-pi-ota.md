@@ -13,8 +13,9 @@ was built instead is in the note below. Boot time still has to be measured (see
 > the nRF board, not over the Pi's own Wi-Fi. The console's side is merged: from console 2.30.0 (#288) the Firmware page
 > uploads a Pi image package and deploys it as a `pi_delta` job (`pi-*`) to the nRF7002 DK wired to the Pi
 > ([aws-iot.md](aws-iot.md#the-raspberry-pi)). The board's side is in review, not merged and not tested on hardware:
-> draft pull requests #321 (firmware 1.20.0, only the changed blocks, over the Pi message link) and #323 (Demetrius's
-> tryboot design, 1.20.2), on top of his Pi link over SPI (#58). The earlier draft, #196, is closed. Where this page below
+> firmware 1.20.0 on PR #58, beside the Pi's message link: only the changed blocks
+> ([pi-delta-update.md](pi-delta-update.md)) and Demetrius's tryboot design ([pi-os-update.md](pi-os-update.md)). It
+> took in the closed drafts #321 and #323, and replaces #196, also closed. Where this page below
 > says the Pi follows AWS IoT jobs itself, over Wi-Fi, with its own identity, that is the earlier plan (P9, option 7 and
 > the update agent). It is kept as the record of the choice.
 
