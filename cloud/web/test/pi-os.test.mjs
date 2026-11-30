@@ -134,6 +134,42 @@ test('the start of a file cranium_ota.py make wrote reads as its manifest and si
   assert.throws(() => core.readPiOsHead(new Uint8Array(10)), /too short/);
 });
 
+test('an uploaded .update file, which has no variants, is read with the list, not as an unreadable reply', async () => {
+  // What GET /api/pi-os answers for an update uploaded as one file (POST /api/pi-os), from the API's own code.
+  const api = await import(new URL('../../api/src/lib/pi-os.mjs', import.meta.url).href);
+  const sha256 = 'ca54b4195a158b2480b2857fea52cfae0f372765120bc9696478a56715e85836';
+  const item = {
+    version: '1.3.0',
+    from: '1.2.1',
+    status: 'active',
+    size: 10240,
+    sha256,
+    manifest: '{}',
+    signature: 'ab'.repeat(64),
+    signatureChecked: false,
+    notes: '',
+    uploadedBy: { sub: 'sub', email: 'person@example.com' },
+    uploadedAt: at(60_000),
+    verifiedAt: at(30_000),
+    refusedReason: '',
+    rev: 1,
+  };
+  const presented = api.presentPiOsUpdate(api.piOsUpdateFromItem(item));
+  assert.equal(Object.hasOwn(presented, 'variants'), false, 'the API leaves variants out for an uploaded file');
+  const read = core.readPiOsUpdates({ updates: [presented], deployments: [], maxUpdateSize: 1, signatureKey: false });
+  assert.equal(read.updates.length, 1);
+  assert.deepEqual(
+    [read.updates[0].version, read.updates[0].from, read.updates[0].status, read.updates[0].variants],
+    ['1.3.0', '1.2.1', 'active', []]
+  );
+  assert.equal(read.updates[0].sha256, sha256);
+  // A variants field that is there but not a list is still a broken reply.
+  assert.throws(
+    () => core.readPiOsUpdates({ updates: [{ ...presented, variants: 'x' }], deployments: [] }),
+    /could not read/
+  );
+});
+
 test('its SHA-256 is the whole file’s, as the board checks it', async () => {
   const bytes = Buffer.from(FIXTURE.delta.file, 'base64');
   assert.equal(await core.fileSha256(new Blob([bytes])), FIXTURE.delta.sha256);
@@ -161,7 +197,10 @@ test('the words for each step and each end', () => {
   const row = (changes) => ({ status: 'IN_PROGRESS', step: null, progress: null, read: null, total: null, ...changes });
   assert.equal(core.piOsProgressWords(row({ step: 'download', progress: 40 })), 'Downloading the update (40 %)');
   assert.match(core.piOsProgressWords(row({ step: 'fetched', read: 4800, total: 10240 })), /Its Pi is reading it: /);
-  assert.equal(core.piOsProgressWords(row({ step: 'applied' })), 'Its Pi applied it: on trial');
+  assert.equal(
+    core.piOsProgressWords(row({ step: 'applied' })),
+    'Its Pi applied it: on trial, waiting for its health check'
+  );
   assert.equal(
     core.piOsProgressWords({ status: 'SUCCEEDED', piVersion: '1.3.0' }),
     'Done: its Pi runs 1.3.0, kept after its trial'
@@ -337,4 +376,83 @@ test('the API client keeps every Pi OS deployment when a mixed fleet needs separ
     }))
   );
   assert.equal(calls.length, 1);
+});
+
+// --- the demo's gaps (console 2.31.18) ---------------------------------------------------------------
+
+test('each board of a Pi OS deployment shows its stage, with a meter while its Pi reads the file', () => {
+  const row = (changes) => ({ thing: A, status: 'IN_PROGRESS', progress: null, read: null, total: null, ...changes });
+  assert.deepEqual(core.piOsStage({ thing: A, status: 'QUEUED' }), { at: -1, failed: false, percent: null });
+  assert.equal(core.piOsStage(row({ step: 'offered', read: 0, total: 10240 })).at, 1);
+  assert.deepEqual(core.piOsStage(row({ step: 'fetched', read: 5120, total: 10240 })), {
+    at: 2,
+    failed: false,
+    percent: 50,
+  });
+  // All of it read and nothing new since: the Pi is writing its spare slot, the long quiet part.
+  assert.equal(core.piOsStage(row({ step: 'fetched', read: 10240, total: 10240 })).at, 3);
+  assert.match(
+    core.piOsProgressWords(row({ step: 'fetched', read: 10240, total: 10240 })),
+    /^Its Pi has all .* and is writing its spare slot \(about 15 min\), then restarts on trial$/
+  );
+  assert.equal(core.piOsStage(row({ step: 'applied' })).at, 4);
+  assert.deepEqual(core.piOsStage({ thing: A, status: 'SUCCEEDED' }), { at: 5, failed: false, percent: null });
+  assert.deepEqual(core.piOsStage({ thing: A, status: 'FAILED', step: 'result', reason: 'rolled_back' }), {
+    at: 4,
+    failed: true,
+    percent: null,
+  });
+  assert.equal(core.PI_OS_STAGES.length, 6);
+
+  const deployment = {
+    id: 'pi-os-1-4-0-20261130T150000Z-c0de',
+    version: '1.4.0',
+    status: 'IN_PROGRESS',
+    createdAt: at(120_000),
+    createdBy: null,
+    note: '',
+    things: [A],
+    counts: { queued: 0, inProgress: 1, succeeded: 0, failed: 0, rejected: 0, canceled: 0, timedOut: 0, removed: 0 },
+    executions: [row({ step: 'fetched', read: 2560, total: 10240, lastUpdatedAt: at(5_000) })],
+  };
+  const { box } = page({ deployments: [deployment] });
+  const item = one(box, 'li.pi-os-deployment');
+  const stages = all(item, '.pi-stage');
+  assert.deepEqual(
+    stages.map((stage) => textOf(stage)),
+    ['Board has it', 'Offered to the Pi', 'Pi reading', 'Pi writing its slot', 'On trial', 'Kept']
+  );
+  assert.deepEqual(
+    stages.map((stage) => stage.className.replace('pi-stage ', '')),
+    ['is-done', 'is-done', 'is-now', 'is-later', 'is-later', 'is-later']
+  );
+  assert.equal(all(item, '.meter').length, 1, 'a meter while the Pi reads');
+  assert.match(textOf(item), /Last heard from the board/);
+});
+
+test('a ready-made .update file can be chosen and uploaded on the Firmware page', () => {
+  const { box, calls } = page();
+  const byId = (root, id) => all(root, 'input').filter((el) => el.getAttribute('id') === id);
+  const [input] = byId(box, 'pi-os-file');
+  assert.ok(input, 'the file input is there');
+  assert.equal(input.getAttribute('type'), 'file');
+  assert.match(textOf(box), /Pi OS update file \(\.update, from pi\/cranium_ota\.py make\)/);
+  input.dispatchEvent({ type: 'change', target: { files: ['the-file'] } });
+  assert.deepEqual(
+    calls.filter(([name]) => name === 'choosePiOsFile'),
+    [['choosePiOsFile', 'the-file']]
+  );
+  // A viewer gets no upload form.
+  assert.equal(byId(page({ canWrite: false }).box, 'pi-os-file').length, 0);
+});
+
+test('a Pi OS deployment has its version in update history, and odd deployments hide nothing', () => {
+  assert.equal(core.piOsJobLabel('pi-os-1-3-0-20261130T052725Z-446d'), 'Pi OS 1.3.0');
+  assert.equal(core.piOsJobLabel('pi-os-12-20261130T052725Z-446d'), 'Pi OS 12');
+  assert.equal(core.piOsJobLabel('pi-1-3-0-20261130T052725Z-446d'), null);
+  assert.equal(core.piOsJobLabel('fw-1-20-1-something'), null);
+  assert.equal(core.piOsJobLabel(null), null);
+  const read = core.readPiOsDeployment({ id: 'pi-os-1-3-0-20261130T052725Z-446d', version: '1.3.0', things: [] });
+  assert.deepEqual(read.executions, []);
+  assert.equal(read.counts.succeeded, 0);
 });

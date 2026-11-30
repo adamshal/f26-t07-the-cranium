@@ -7,6 +7,26 @@ everything, the middle only for something big, never the first (docs/versions.md
 have been 1.11.0. The first paragraph of an entry is what the console shows under "What's new". Versions before 1.9.1
 were given later, from the history; each names its commit.
 
+## 2.31.18
+
+Pi OS updates on the Firmware page work for a ready-made .update file again: the page lists them with their Deploy button (it read their missing package list as a broken reply and hid every update), and takes the file itself. Each board of a Pi OS deployment shows its stage, from offered to kept, with a meter while its Pi reads the file. A board's page says which Pi OS its Pi runs, and its update history names Pi OS deployments.
+
+- **The list.** `readPiOsUpdate()` in `core.js` reads a missing `variants` as none: the API's
+  `presentPiOsUpdate()` leaves it out for an uploaded file, and one such update made the whole reply unreadable
+  ("Could not load the Pi OS updates"). `readPiOsDeployment()` reads a missing `counts` or `executions` as none too.
+- **The file.** "Pi OS update file (.update, from pi/cranium_ota.py make)" above the images form: read in the tab
+  (`readPiOsHead()`, `fileSha256()`), described (`POST /api/pi-os`), sent straight to S3 and checked
+  (`uploadPiOsFile()` in `app.js`, as `8a52ffde` had it). `scripts/console/upload-pi-os-update.sh` does the same
+  with an API token and, with `--deploy <thing>`, deploys it to one board.
+- **Progress.** `piOsStage()` and `PI_OS_STAGES` in `core.js`: board has it, offered, Pi reading (with a meter),
+  Pi writing its slot, on trial, kept, or where it failed; and when the board was last heard from. Once the Pi has
+  read the whole file, the words say it is writing its spare slot, about 15 minutes, since the board hears nothing
+  more until the trial.
+- **The board.** `piFact()` puts `piOsWords()` first ("Pi OS 1.3.0, slot a"); a streaming board's empty card is left
+  out. Update history labels a Pi OS deployment by its job id (`piOsJobLabel()`), not "Unknown version".
+
+Tests: `cloud/web/test/pi-os.test.mjs`, with the API's own answer for an uploaded update.
+
 ## 2.31.17
 
 Customers tap Pair on Devices and scan the QR code on their board's printed label. The site checks account ownership before connecting and confirms the board's identity over Bluetooth. The Firmware page keeps Pi OS image upload above a collapsible firmware-version history.
