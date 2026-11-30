@@ -221,6 +221,7 @@ import {
   TransactWriteItemsCommand,
   UpdateItemCommand,
 } from '@aws-sdk/client-dynamodb';
+import { ECSClient, RunTaskCommand } from '@aws-sdk/client-ecs';
 import {
   CancelJobCommand,
   CreateJobCommand,
@@ -271,8 +272,8 @@ const POINTER_KEY = Object.freeze({ pk: { S: 'META' }, sk: { S: 'HIGHEST' } });
 const AUDIT_PKS = Object.freeze([AUDIT_PK, CUSTOMER_ACTIONS_PK]);
 const TOKEN_PK = 'TOK';
 // The partitions of the fleet's records (handlers/groups.mjs, handlers/rollouts.mjs, handlers/fleet.mjs).
-// PIIMG: the Raspberry Pi images (console 2.30.0, lib/pi-images.mjs).
-const FLEET_PKS = Object.freeze(['GRP', 'ROL', 'SEEN', 'ALR', 'HEALTH', 'RPT', 'SCH', 'NAME', 'PIIMG']);
+// PIIMG: the Raspberry Pi images (console 2.30.0, lib/pi-images.mjs). PIOS: the Pi OS updates (lib/pi-os.mjs).
+const FLEET_PKS = Object.freeze(['GRP', 'ROL', 'SEEN', 'ALR', 'HEALTH', 'RPT', 'SCH', 'NAME', 'PIIMG', 'PIOS']);
 
 const THROTTLING = new Set([
   'ThrottlingException',
@@ -540,6 +541,12 @@ export function createAws(env) {
   const thingGroup = required(env, 'THING_GROUP');
   const presignRoleArn = required(env, 'PRESIGN_ROLE_ARN');
   const userPoolId = required(env, 'USER_POOL_ID');
+  const builderSettings = {
+    cluster: env.PI_OS_BUILDER_CLUSTER_ARN ?? '',
+    taskDefinition: env.PI_OS_BUILDER_TASK_ARN ?? '',
+    subnets: (env.PI_OS_BUILDER_SUBNET_IDS ?? '').split(',').filter(Boolean),
+    securityGroup: env.PI_OS_BUILDER_SECURITY_GROUP_ID ?? '',
+  };
 
   // Job targets are thing ARNs. The partition and the account are those of the presign
   // role, which the stack creates next to everything else.
@@ -553,6 +560,7 @@ export function createAws(env) {
   const s3 = new S3Client(settings());
   const dynamo = new DynamoDBClient(settings());
   const cognito = new CognitoIdentityProviderClient(settings());
+  const ecs = new ECSClient(settings());
 
   /** Query one partition, highest sort key first, up to `limit` items. */
   async function queryDescending(table, pk, { before = null, after = null, limit = Infinity } = {}) {
@@ -899,6 +907,31 @@ export function createAws(env) {
         headers: { 'content-length': String(size), 'if-none-match': '*' },
       });
       return { url: signed.url, headers: { 'if-none-match': '*' }, expiresAt: signed.expiresAt };
+    },
+
+    async startPiOsBuild({ version }) {
+      const { cluster, taskDefinition, subnets, securityGroup } = builderSettings;
+      if (!cluster || !taskDefinition || subnets.length === 0 || !securityGroup) return { ok: false };
+      try {
+        const out = await ecs.send(
+          new RunTaskCommand({
+            cluster,
+            taskDefinition,
+            launchType: 'FARGATE',
+            platformVersion: 'LATEST',
+            count: 1,
+            networkConfiguration: {
+              awsvpcConfiguration: { subnets, securityGroups: [securityGroup], assignPublicIp: 'ENABLED' },
+            },
+            overrides: {
+              containerOverrides: [{ name: 'pi-os-builder', environment: [{ name: 'PI_OS_VERSION', value: version }] }],
+            },
+          })
+        );
+        return out.tasks?.length === 1 && (out.failures ?? []).length === 0 ? { ok: true } : { ok: false };
+      } catch (cause) {
+        throw failure('RunTask', cause);
+      }
     },
 
     async headFirmwareObject(key) {

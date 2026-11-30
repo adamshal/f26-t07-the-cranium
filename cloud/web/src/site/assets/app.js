@@ -66,6 +66,8 @@ import {
 } from './core.js';
 // Raspberry Pi images (console 2.30.0): the package's header, read before it is sent; boards that take one.
 import { PI_HEADER_SIZE, piUnderWay, readPiHeader, takesPiImage } from './core.js';
+// Raspberry Pi OS updates: board compatibility and per-device deployment choices.
+import { piOsRefusal } from './core.js';
 import {
   accountView,
   activityView,
@@ -83,6 +85,7 @@ import {
   goldenDialog,
   piCancelDialog,
   piDeployDialog,
+  piOsDeployDialog,
   overviewView,
   render,
   revokeDialog,
@@ -171,6 +174,9 @@ const state = {
     error: null,
     image: null,
   },
+  // Raspberry Pi OS updates: GET /api/pi-os, and source images being sent from this tab.
+  piOs: resource(),
+  piOsUpload: { stage: 'idle', version: '', boot: null, root: null, notes: '', sent: 0, error: null, update: null },
   // The map, commands and alerts (docs/fleet.md): each board's last positions, by thing; the last
   // command sent to each board from this tab and what became of it; the caller's own e-mail alerts.
   positions: new Map(),
@@ -638,11 +644,20 @@ const pages = {
         state.upload.stage === 'done' ? load(state.deployments, api.deployments) : null,
         // The Raspberry Pi images and their deployments, and which boards report a Pi (console 2.30.0).
         load(state.pi, api.piImages),
+        // The Raspberry Pi OS updates and their deployments.
+        load(state.piOs, api.piOs),
         full || state.devices.loadedAt === 0 ? load(state.devices, api.devices) : null,
       ]),
-    interval: () => ((state.pi.value?.deployments ?? []).some(piUnderWay) ? PI_ACTIVE_REFRESH_MS : IDLE_REFRESH_MS),
+    interval: () =>
+      [...(state.pi.value?.deployments ?? []), ...(state.piOs.value?.deployments ?? [])].some(piUnderWay)
+        ? PI_ACTIVE_REFRESH_MS
+        : IDLE_REFRESH_MS,
     // A release that changes under an open dialog or a file in hand can wait for a moment.
-    holdStill: () => dialogOpen() || uploadInHand(state.upload.stage) || PI_SENDING.has(state.piUpload.stage),
+    holdStill: () =>
+      dialogOpen() ||
+      uploadInHand(state.upload.stage) ||
+      PI_SENDING.has(state.piUpload.stage) ||
+      PI_SENDING.has(state.piOsUpload.stage),
   },
   deployments: {
     title: 'Deployments',
@@ -2496,7 +2511,7 @@ function openGolden(release) {
 // Raspberry Pi images (console 2.30.0, docs/pi-delta-update.md): a package goes from this tab straight to S3, with
 // a URL the console gives only once its header's signature holds; then the console checks what arrived.
 
-const PI_SENDING = new Set(['reading', 'describing', 'sending', 'verifying']);
+const PI_SENDING = new Set(['reading', 'describing', 'sending', 'verifying', 'building']);
 
 function piFileProblem(message) {
   return new ApiError(400, 'bad_file', message);
@@ -2670,6 +2685,158 @@ function openPiCancel(deployment) {
             : 'The Pi deployment is cancelled; boards at work carry on.'
         );
         await load(state.pi, api.piImages);
+      }),
+  };
+  self = openDialog(() => piCancelDialog(model));
+}
+
+// Raspberry Pi OS source images go from this tab straight to S3. Fargate builds the signed full and delta packages.
+
+async function choosePiOsSource(name, file) {
+  const upload = state.piOsUpload;
+  if (!state.me.canWrite || PI_SENDING.has(upload.stage)) return;
+  upload[name] = file ?? null;
+  upload.stage = 'idle';
+  upload.error = null;
+  upload.update = null;
+  draw();
+}
+
+function setPiOsVersion(text) {
+  state.piOsUpload.version = String(text ?? '')
+    .trim()
+    .slice(0, 31);
+}
+
+function setPiOsNotes(text) {
+  state.piOsUpload.notes = String(text ?? '').slice(0, 500);
+}
+
+async function uploadPiOs() {
+  const upload = state.piOsUpload;
+  if (
+    !state.me.canWrite ||
+    !upload.boot ||
+    !upload.root ||
+    !/^\d+(\.\d+)*$/.test(upload.version) ||
+    PI_SENDING.has(upload.stage)
+  )
+    return;
+  upload.error = null;
+  upload.update = null;
+  try {
+    upload.stage = 'describing';
+    draw();
+    const described = await api.describePiOsSources({
+      version: upload.version,
+      bootSize: upload.boot.size,
+      rootSize: upload.root.size,
+      notes: upload.notes.trim(),
+    });
+    upload.stage = 'sending';
+    upload.sent = 0;
+    draw();
+    const totalSize = upload.boot.size + upload.root.size;
+    upload.sentBytes = 0;
+    upload.shown = -1;
+    const progress = (size, sent) => {
+      upload.sent = Math.min(1, (upload.sentBytes + size * sent) / totalSize);
+      const percent = Math.floor(upload.sent * 100);
+      if (percent !== upload.shown) {
+        upload.shown = percent;
+        draw();
+      }
+    };
+    await api.sendPiPackage(described.uploads.boot, upload.boot, (sent) => progress(upload.boot.size, sent));
+    upload.sentBytes = upload.boot.size;
+    await api.sendPiPackage(described.uploads.root, upload.root, (sent) => progress(upload.root.size, sent));
+    upload.stage = 'building';
+    draw();
+    upload.update = await api.startPiOsBuild(upload.version);
+    if (upload.update?.status !== 'building') throw new Error('The release did not enter the building state.');
+    upload.stage = 'done';
+    notify(`Pi OS ${upload.version}: images uploaded; the signed full and delta packages are building.`);
+  } catch (error) {
+    upload.stage = 'failed';
+    upload.error = asProblem(error);
+  }
+  await load(state.piOs, api.piOs);
+}
+
+function openPiOsDeploy(update) {
+  if (!state.me.canWrite || dialogOpen() || !update) return;
+  let self = null;
+  const boards = () => (state.devices.value?.devices ?? []).filter((device) => device.pi);
+  const able = (device) => piOsRefusal(device, update) === null;
+  const model = {
+    update,
+    get boards() {
+      return boards();
+    },
+    // Every board that can take it, ticked.
+    chosen: new Set(
+      boards()
+        .filter(able)
+        .map((device) => device.thing)
+    ),
+    note: '',
+    sending: false,
+    error: null,
+    close: () => self.close(),
+    signIn: beginSignIn,
+    toggle(thing) {
+      if (model.chosen.has(thing)) model.chosen.delete(thing);
+      else model.chosen.add(thing);
+      model.error = null;
+      self.redraw();
+    },
+    setNote(text) {
+      model.note = String(text ?? '').slice(0, 200);
+      self.redraw();
+    },
+    submit: () =>
+      submitFrom(self, model, async () => {
+        const things = model.boards
+          .filter((device) => model.chosen.has(device.thing) && able(device))
+          .map((device) => device.thing);
+        await api.deployPiOs({ version: update.version, things, note: model.note.trim() });
+        self.close(true);
+        notify(
+          `The Pi OS update ${update.version} goes to ${things.length === 1 ? '1 board' : `${things.length} boards`}. ` +
+            'Each one’s progress is under Pi OS deployments.'
+        );
+        await load(state.piOs, api.piOs);
+      }),
+  };
+  self = openDialog(() => piOsDeployDialog(model));
+  if (state.devices.loadedAt === 0) {
+    load(state.devices, api.devices).then(() => {
+      for (const device of boards().filter(able)) model.chosen.add(device.thing);
+      if (self.isOpen()) self.redraw();
+    });
+  }
+}
+
+function openPiOsCancel(deployment) {
+  if (!state.me.canWrite || dialogOpen() || !deployment) return;
+  let self = null;
+  const model = {
+    deployment,
+    force: false,
+    sending: false,
+    error: null,
+    close: () => self.close(),
+    signIn: beginSignIn,
+    setForce(force) {
+      model.force = force;
+      self.redraw();
+    },
+    submit: (force) =>
+      submitFrom(self, model, async () => {
+        await api.cancelPiOsDeployment(deployment.id, force);
+        self.close(true);
+        notify(force ? 'The Pi OS deployment is cancelled, boards at work too.' : 'The Pi OS deployment is cancelled.');
+        await load(state.piOs, api.piOs);
       }),
   };
   self = openDialog(() => piCancelDialog(model));
@@ -3052,6 +3219,13 @@ const actions = {
   setPiNotes,
   uploadPi,
   openPiDeploy,
+  // Raspberry Pi OS updates.
+  choosePiOsSource,
+  setPiOsVersion,
+  setPiOsNotes,
+  uploadPiOs,
+  openPiOsDeploy,
+  openPiOsCancel,
   openPiCancel,
   signIn: beginSignIn,
   redraw: draw,

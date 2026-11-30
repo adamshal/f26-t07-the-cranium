@@ -88,6 +88,8 @@ import { describeOutcome, updateHow, updateSummary, updateTime, updateTotals } f
 import { takesGolden } from './core.js';
 // Raspberry Pi images (console 2.30.0): boards with a Pi, the packages, their deployments.
 import { PI_CARD_WORDS, piCardWords, piEstimateWords, piProgressWords, piUnderWay, takesPiImage } from './core.js';
+// Raspberry Pi OS updates: what a board's Pi runs, which boards take an update, the progress in words.
+import { piOsProgressWords, piOsRefusal, piOsWords } from './core.js';
 // Search and filters of the long lists (docs/search-filters.md).
 import {
   ACTIVITY_KINDS,
@@ -5686,6 +5688,351 @@ export function piSection(ctx) {
   ];
 }
 
+const PI_OS_UPLOAD_STEPS = Object.freeze({
+  describing: 'Preparing the release',
+  sending: 'Sending the images to S3',
+  building: 'Starting the signed package build',
+});
+
+function piOsUploadPanel(ctx) {
+  const { state, actions } = ctx;
+  if (!state.me.canWrite) return null;
+  const upload = state.piOsUpload;
+  const busy = Object.hasOwn(PI_OS_UPLOAD_STEPS, upload.stage);
+  const sourceMax = state.piOs.value?.maxSourceSize ?? 5_000_000_000;
+  const builderReady = state.piOs.value?.builderReady === true;
+  const ready = builderReady && /^\d+(\.\d+)*$/.test(upload.version) && upload.boot && upload.root;
+  return card(
+    { key: 'pi-os-upload', className: 'pi-upload' },
+    h(
+      'form',
+      {
+        class: 'pi-upload-form',
+        onSubmit: (event) => {
+          event.preventDefault();
+          if (!busy && ready) actions.uploadPiOs();
+        },
+      },
+      h(
+        'label',
+        { class: 'field' },
+        h('span', { class: 'field-label' }, 'Pi OS version (for example, 1.4.0)'),
+        h('input', {
+          type: 'text',
+          class: 'input',
+          inputmode: 'decimal',
+          maxlength: '31',
+          pattern: '\\d+(\\.\\d+)*',
+          value: upload.version,
+          disabled: busy,
+          onInput: (event) => actions.setPiOsVersion(event.target.value),
+        })
+      ),
+      h(
+        'label',
+        { class: 'field' },
+        h('span', { class: 'field-label' }, `Boot image (up to ${fileSize(sourceMax)})`),
+        h('input', {
+          type: 'file',
+          class: 'input',
+          accept: '.img,.bin,application/octet-stream',
+          disabled: busy,
+          onChange: (event) => actions.choosePiOsSource('boot', event.target.files?.[0] ?? null),
+        })
+      ),
+      upload.boot
+        ? h(
+            'p',
+            { class: 'row-note dotted' },
+            h('span', null, upload.boot.name),
+            h('span', null, fileSize(upload.boot.size))
+          )
+        : null,
+      h(
+        'label',
+        { class: 'field' },
+        h('span', { class: 'field-label' }, `Root image (up to ${fileSize(sourceMax)})`),
+        h('input', {
+          type: 'file',
+          class: 'input',
+          accept: '.img,.bin,application/octet-stream',
+          disabled: busy,
+          onChange: (event) => actions.choosePiOsSource('root', event.target.files?.[0] ?? null),
+        })
+      ),
+      upload.root
+        ? h(
+            'p',
+            { class: 'row-note dotted' },
+            h('span', null, upload.root.name),
+            h('span', null, fileSize(upload.root.size))
+          )
+        : null,
+      !builderReady
+        ? h('p', { class: 'row-note', role: 'status' }, 'Signed Pi OS builds are not configured on this console yet.')
+        : null,
+      h(
+        'label',
+        { class: 'field' },
+        h('span', { class: 'field-label' }, 'Note (optional)'),
+        h('input', {
+          type: 'text',
+          class: 'input',
+          maxlength: '500',
+          value: upload.notes,
+          disabled: busy,
+          onInput: (event) => actions.setPiOsNotes(event.target.value),
+        })
+      ),
+      busy
+        ? h(
+            'div',
+            { class: 'pi-upload-progress', role: 'status' },
+            h(
+              'p',
+              null,
+              PI_OS_UPLOAD_STEPS[upload.stage],
+              upload.stage === 'sending' ? ` (${Math.floor(upload.sent * 100)} %)` : '…'
+            ),
+            upload.stage === 'sending' ? meter(Math.floor(upload.sent * 100), 'Sent to S3') : null
+          )
+        : null,
+      upload.stage === 'done' && upload.update
+        ? h(
+            'p',
+            { class: 'row-note', role: 'status' },
+            icon('check-circle', 'is-small'),
+            ' ',
+            mono(upload.update.version),
+            ' images were accepted. The signed full package and version deltas are building; deployment appears here when ready.'
+          )
+        : null,
+      upload.error ? failure('The update was not taken.', upload.error, null, actions.signIn) : null,
+      h(
+        'button',
+        {
+          type: 'submit',
+          class: 'ui-btn btn is-primary',
+          disabled: busy || !ready || upload.boot.size > sourceMax || upload.root.size > sourceMax,
+        },
+        icon('upload'),
+        busy ? 'Working…' : 'Upload images and build packages'
+      )
+    )
+  );
+}
+
+function piOsUpdateRow(update, ctx) {
+  const { now, me } = ctx.state;
+  const deployable = me.canWrite && update.status === 'active' && typeof ctx.actions.openPiOsDeploy === 'function';
+  return h(
+    'li',
+    {
+      key: `pi-os:${update.version}`,
+      class: `row release pi-os-update ${update.status === 'refused' ? 'is-revoked' : ''}`.trim(),
+    },
+    h(
+      'div',
+      { class: 'release-main' },
+      h(
+        'div',
+        { class: 'release-story' },
+        h(
+          'div',
+          { class: 'release-title' },
+          mono(update.version, 'release-version'),
+          badge('info', 'chip', 'Pi OS', 'A Raspberry Pi OS update, into the Pi’s spare slot'),
+          update.status === 'uploading'
+            ? badge('warn', 'hourglass', 'Images uploading', 'Both source images are needed before the builder starts')
+            : null,
+          update.status === 'building'
+            ? badge(
+                'warn',
+                'hourglass',
+                update.buildProgress
+                  ? `Building packages ${update.buildProgress.done}/${update.buildProgress.total}`
+                  : 'Building packages'
+              )
+            : null,
+          update.status === 'failed' ? badge('bad', 'ban', 'Build failed', update.failure) : null,
+          update.status === 'refused' ? badge('bad', 'ban', 'Refused', update.refusedReason) : null,
+          update.status !== 'refused' && !update.signatureChecked
+            ? badge('warn', 'shield', 'Signature not checked', 'This console has no Pi OS key: the Pi checks it')
+            : null
+        ),
+        update.notes ? h('p', { class: 'release-notes is-clamped', title: update.notes }, update.notes) : null,
+        update.status === 'refused'
+          ? h('p', { class: 'release-revoked' }, icon('ban', 'is-small'), update.refusedReason)
+          : null,
+        update.status === 'failed' && update.failure
+          ? h('p', { class: 'release-revoked' }, icon('ban', 'is-small'), update.failure)
+          : null
+      ),
+      h(
+        'div',
+        { class: 'release-numbers' },
+        h(
+          'p',
+          { class: 'row-note dotted' },
+          h(
+            'span',
+            null,
+            update.variants?.length
+              ? `${update.variants.filter((variant) => variant.from !== null).length} deltas + full package`
+              : update.from
+                ? `Delta from ${update.from}`
+                : 'Full image'
+          ),
+          update.size ? h('span', null, fileSize(update.size)) : null,
+          h('span', null, 'Uploaded ', when(update.uploadedAt, now), ' by ', who(update.uploadedBy))
+        ),
+        update.sha256
+          ? h('p', { class: 'row-note digest-row' }, 'SHA-256 ', mono(`${update.sha256.slice(0, 16)}…`))
+          : null
+      )
+    ),
+    deployable
+      ? h(
+          'div',
+          { class: 'release-actions' },
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'ui-btn btn is-small',
+              'aria-label': `Deploy the Pi OS update ${update.version}`,
+              onClick: () => ctx.actions.openPiOsDeploy(update),
+            },
+            icon('send'),
+            'Deploy'
+          )
+        )
+      : null
+  );
+}
+
+function piOsDeploymentRow(deployment, ctx) {
+  const { now, me } = ctx.state;
+  const devices = ctx.state.devices.value?.devices ?? [];
+  const underWay = piUnderWay(deployment);
+  const cancellable = me.canWrite && underWay && typeof ctx.actions.openPiOsCancel === 'function';
+  return h(
+    'li',
+    { key: deployment.id, class: 'row release pi-os-deployment' },
+    h(
+      'div',
+      { class: 'release-main' },
+      h(
+        'div',
+        { class: 'release-story' },
+        h(
+          'div',
+          { class: 'release-title' },
+          mono(deployment.version, 'release-version'),
+          badge('info', 'chip', 'Pi OS'),
+          underWay ? badge('warn', 'hourglass', 'Under way') : badge('idle', 'check', 'Over')
+        ),
+        deployment.note ? h('p', { class: 'release-notes' }, deployment.note) : null,
+        h(
+          'ul',
+          { class: 'plain-list pi-boards', 'aria-label': 'Each board' },
+          deployment.executions.length === 0
+            ? h('li', { class: 'quiet' }, 'Waiting for AWS IoT to offer it to the boards')
+            : deployment.executions.map((row) =>
+                h(
+                  'li',
+                  { key: row.thing, class: 'pi-board' },
+                  h(
+                    'span',
+                    { class: 'pi-board-name' },
+                    boardLabel(devices.find((device) => device.thing === row.thing) ?? { thing: row.thing })
+                  ),
+                  h('span', { class: 'pi-board-words' }, piOsProgressWords(row)),
+                  row.status === 'IN_PROGRESS' && row.step === 'download' && row.progress !== null
+                    ? meter(row.progress, `Downloaded by ${row.thing}`)
+                    : null
+                )
+              )
+        )
+      ),
+      h(
+        'div',
+        { class: 'release-numbers' },
+        h(
+          'p',
+          { class: 'row-note dotted' },
+          h('span', null, 'Started ', when(deployment.createdAt, now)),
+          deployment.createdBy ? h('span', null, 'by ', who(deployment.createdBy)) : null
+        ),
+        h('p', { class: 'row-note digest-row' }, mono(deployment.id))
+      )
+    ),
+    cancellable
+      ? h(
+          'div',
+          { class: 'release-actions' },
+          button('is-small is-danger-quiet', () => ctx.actions.openPiOsCancel(deployment), icon('stop'), 'Cancel')
+        )
+      : null
+  );
+}
+
+/** The Firmware page's part for the Raspberry Pi's own system: A/B updates with tryboot. */
+export function piOsSection(ctx) {
+  const { state } = ctx;
+  const os = state.piOs.value;
+  const devices = state.devices.value?.devices ?? [];
+  const told = devices.filter((device) => device.pi?.os);
+  let updates;
+  if (!os) updates = pending(state.piOs, 'the Pi OS updates');
+  else if (os.updates.length === 0) {
+    updates = card(
+      { key: 'pi-os-none' },
+      empty({
+        iconName: 'chip',
+        title: 'No Raspberry Pi OS update has been uploaded yet.',
+        text: 'Make one with pi/cranium_ota.py make, then upload the .update file here.',
+      })
+    );
+  } else {
+    updates = card(
+      { key: 'pi-os-updates', className: 'is-flush' },
+      h(
+        'ul',
+        { class: 'rows' },
+        os.updates.map((update) => piOsUpdateRow(update, ctx))
+      )
+    );
+  }
+  const deployments = os?.deployments ?? [];
+  return [
+    h('h2', { class: 'section-title', key: 'pi-os-title', id: 'pi-os' }, 'Raspberry Pi OS updates'),
+    h(
+      'p',
+      { class: 'card-lede', key: 'pi-os-lede' },
+      'The Pi’s own system, in two slots: the board downloads the update and offers it to its Pi, which writes ' +
+        'its spare slot, boots it once on trial and keeps it only if it is healthy. Never while audio plays. ',
+      told.length === 0
+        ? 'No board reports what its Pi runs yet.'
+        : `${plural(told.length, 'board')} report${told.length === 1 ? 's' : ''} what its Pi runs.`
+    ),
+    loadProblem(state.piOs, 'the Pi OS updates', ctx),
+    piOsUploadPanel(ctx),
+    updates,
+    deployments.length > 0 ? h('h3', { class: 'section-title', key: 'pi-os-deploy-title' }, 'Pi OS deployments') : null,
+    deployments.length > 0
+      ? card(
+          { key: 'pi-os-deployments', className: 'is-flush' },
+          h(
+            'ul',
+            { class: 'rows' },
+            deployments.map((deployment) => piOsDeploymentRow(deployment, ctx))
+          )
+        )
+      : null,
+  ];
+}
+
 export function firmwareView(ctx) {
   const { state } = ctx;
   const firmware = state.firmware.value;
@@ -5781,7 +6128,9 @@ export function firmwareView(ctx) {
     h('h2', { class: 'section-title', key: 'title' }, 'Releases'),
     releases,
     // Raspberry Pi images (console 2.30.0): on a console that has the state for them.
-    state.pi ? piSection(ctx) : null
+    state.pi ? piSection(ctx) : null,
+    // Raspberry Pi OS updates, A/B slots with tryboot: the same.
+    state.piOs ? piOsSection(ctx) : null
   );
 }
 
@@ -7975,6 +8324,72 @@ export function piDeployDialog(model) {
         : h(
             'fieldset',
             { class: 'choices pi-estimates', key: 'boards' },
+            h('legend', null, 'Boards with a Raspberry Pi'),
+            model.boards.map(boardChoice)
+          ),
+      h(
+        'label',
+        { class: 'field', key: 'note' },
+        h('span', { class: 'field-label' }, 'Note (optional)'),
+        h('input', {
+          type: 'text',
+          class: 'input',
+          maxlength: '200',
+          value: model.note,
+          disabled: model.sending,
+          onInput: (event) => model.setNote(event.target.value),
+        })
+      ),
+    ],
+    error: model.error ? failure('The deployment did not start.', model.error, null, model.signIn) : null,
+    foot: [
+      dialogButton({ key: 'cancel', disabled: model.sending, onClick: model.close }, 'Cancel'),
+      SPACER(),
+      dialogButton(
+        { key: 'deploy', className: 'is-primary', submit: true, sending: model.sending, disabled: chosen.length === 0 },
+        icon('send'),
+        model.sending ? 'Starting…' : `Deploy to ${plural(chosen.length, 'board')}`
+      ),
+    ],
+  });
+}
+
+export function piOsDeployDialog(model) {
+  const { update } = model;
+  const chosen = model.boards.filter((device) => model.chosen.has(device.thing));
+  const boardChoice = (device) => {
+    const refusal = piOsRefusal(device, update);
+    return choice(
+      {
+        key: device.thing,
+        type: 'checkbox',
+        name: 'board',
+        checked: refusal === null && model.chosen.has(device.thing),
+        disabled: refusal !== null || model.sending,
+        onChange: () => model.toggle(device.thing),
+      },
+      [device.label ?? device.name ?? device.thing, ' · ', piOsWords(device.pi?.os)],
+      h('span', { class: 'choice-note' }, refusal ?? `Takes ${update.version}`)
+    );
+  };
+  return dialogFrame({
+    title: ['Deploy the Pi OS update ', mono(update.version)],
+    busy: model.sending,
+    onClose: model.close,
+    onSubmit: model.submit,
+    body: [
+      h(
+        'p',
+        { class: 'dialog-lede', key: 'lede' },
+        'Each board downloads the update onto its SD card and offers it to its Pi. The Pi checks the signature, ' +
+          'writes its spare slot and restarts into it once on trial, when no audio is playing; it keeps the new slot ' +
+          'only if the board answers its health check, and otherwise starts the old one again.'
+      ),
+      model.boards.length === 0
+        ? h('p', { class: 'quiet', key: 'none' }, 'No board reports a Raspberry Pi.')
+        : h(
+            'fieldset',
+            { class: 'choices', key: 'boards' },
             h('legend', null, 'Boards with a Raspberry Pi'),
             model.boards.map(boardChoice)
           ),
