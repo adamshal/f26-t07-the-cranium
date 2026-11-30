@@ -71,7 +71,142 @@ class StorageTests(unittest.TestCase):
         def command(args,**kwargs):
             self.calls.append(args);return subprocess.CompletedProcess(args,1,'','busy')
         with self.assertRaisesRegex(storage.Refused,'still in use'):self.eject(command)
+        # A refused unmount is tried again for a few seconds; then nothing else is touched.
+        self.assertEqual(len(self.calls),storage.BUSY_TRIES)
+        self.assertTrue(all(a[1]=='unmount' and a[3]==self.calls[0][3] for a in self.calls))
+
+    def test_partitions_removed_before_the_disk_is_still_a_removal(self):
+        # The kernel takes a disk's partitions away before the disk itself: the wait may see that.
+        def command(args,**kwargs):
+            if args[1]!='power-off':return self.command(args,**kwargs)
+            self.calls.append(args)
+            for part in ('sda1','sda2'):(self.root/'sys/class/block'/part).unlink()
+            return subprocess.CompletedProcess(args,0,'','')
+        waits=[]
+        def sleep(seconds):
+            waits.append(seconds);(self.root/'sys/class/block/sda').unlink()
+        result=storage.remove(self.root,'/dev/sda2','/media/pi/MUSIC A',run=command,sleep=sleep)
+        self.assertEqual(result,{'status':'safe','operation':'eject','drives':1});self.assertEqual(waits,[.1])
+
+    def test_a_new_drive_under_the_old_name_means_the_old_one_is_gone(self):
+        def command(args,**kwargs):
+            result=self.command(args,**kwargs)
+            if args[1]=='power-off':self.disk('sda','1-1.4',8,['1']);(self.root/'sys/class/block/sda/diskseq').write_text('999')
+            return result
+        self.assertEqual(self.eject(command)['status'],'safe')
+
+    def busy_on(self,*devices):
+        """udisksctl as it answers for a drive in use: the unmount of these nodes is refused."""
+        def command(args,**kwargs):
+            if args[1]=='unmount' and args[3] in devices:
+                self.calls.append(args);return subprocess.CompletedProcess(args,1,'','target is busy')
+            return self.command(args,**kwargs)
+        return command
+
+    def lock(self,*names,value='1'):
+        for name in names:self.write('sys/class/block/'+name+'/ro',value)
+
+    def shutdown(self,command,now=1000.0,**kwargs):
+        return storage.remove(self.root,shutdown=True,run=command,sleep=lambda _:None,
+                              state=self.root/'run/cranium-shutdown-anyway.json',clock=lambda:now,**kwargs)
+
+    def test_a_refused_unmount_is_tried_again_for_a_few_seconds(self):
+        refusals=[2];waits=[]
+        def command(args,**kwargs):
+            if args[1]=='unmount' and refusals[0]:
+                refusals[0]-=1;self.calls.append(args);return subprocess.CompletedProcess(args,1,'','target is busy')
+            return self.command(args,**kwargs)
+        result=storage.remove(self.root,'/dev/sda2','/media/pi/MUSIC A',run=command,sleep=waits.append)
+        self.assertEqual(result['status'],'safe')
+        self.assertEqual(waits[:2],[storage.BUSY_WAIT]*2)
+        self.assertEqual([a[1] for a in self.calls],['unmount']*4+['power-off'])
+
+    def test_a_command_that_does_not_answer_is_not_asked_again(self):
+        def silent(args,**kwargs):
+            self.calls.append(args);raise subprocess.TimeoutExpired(args,15)
+        with self.assertRaisesRegex(storage.Refused,'did not finish'):
+            storage.remove(self.root,shutdown=True,run=silent,sleep=lambda _:self.fail('No wait for a silent command'))
         self.assertEqual(len(self.calls),1)
+
+    def test_shutdown_leaves_the_drive_the_system_runs_from_to_the_os(self):
+        self.disk('sdb','1-1.4',9,['1','2'])
+        self.mount('9:1','/boot/firmware','rw');self.mount('9:2','/','rw')
+        result=self.shutdown(self.command)
+        self.assertEqual(result,{'status':'safe','operation':'shutdown-usb','drives':1})
+        self.assertEqual({a[3] for a in self.calls},{'/dev/sda1','/dev/sda2'})
+        # A drive that only holds swap is the system's too.
+        self.disk('sdc','1-1.5',10,['1'])
+        self.write('proc/swaps','Filename Type Size Used Priority\n/dev/sdc1 partition 1 0 0\n')
+        self.assertEqual(self.shutdown(self.command)['drives'],1)
+
+    def test_eject_and_the_write_lock_still_refuse_the_drive_the_system_runs_from(self):
+        self.disk('sdb','1-1.4',9,['1','2','3'])
+        self.mount('9:1','/boot/firmware','rw');self.mount('9:2','/','rw');self.mount('9:3','/media/pi/ONBOARD')
+        with self.assertRaisesRegex(storage.Refused,'System storage'):
+            storage.remove(self.root,'/dev/sdb3','/media/pi/ONBOARD',run=self.command,sleep=lambda _:None)
+        with self.assertRaisesRegex(storage.Refused,'System storage'):
+            storage.set_read_only(self.root,'/dev/sdb3',opener=lambda *_:self.fail('Must not open'))
+        self.assertEqual(self.calls,[])
+
+    def test_shutdown_with_a_busy_write_protected_usb_takes_a_second_confirmation(self):
+        self.lock('sda','sda1','sda2');state=self.root/'run/cranium-shutdown-anyway.json'
+        with self.assertRaisesRegex(storage.Refused,'USB MUSIC A is still in use, and is write-protected. To power off anyway'):
+            self.shutdown(self.busy_on('/dev/sda2'))
+        # What could be unmounted was; the busy one was asked five times; nothing was powered off.
+        self.assertEqual([a[3] for a in self.calls].count('/dev/sda2'),storage.BUSY_TRIES)
+        self.assertEqual([a[3] for a in self.calls].count('/dev/sda1'),1)
+        self.assertTrue(all(a[1]=='unmount' for a in self.calls));self.assertTrue(state.exists())
+        # Confirmed again in time: the OS is left to unmount it, and the offer is used up.
+        result=self.shutdown(self.busy_on('/dev/sda2'),now=1000.0+storage.ANYWAY_SECONDS)
+        self.assertEqual(result,{'status':'safe','operation':'shutdown-usb','drives':1,'left_mounted':1})
+        self.assertFalse(state.exists())
+        with self.assertRaisesRegex(storage.Refused,'To power off anyway'):self.shutdown(self.busy_on('/dev/sda2'))
+
+    def test_the_offer_runs_out_and_is_for_the_drives_it_named_only(self):
+        self.lock('sda','sda1','sda2');state=self.root/'run/cranium-shutdown-anyway.json'
+        with self.assertRaises(storage.Refused):self.shutdown(self.busy_on('/dev/sda2'))
+        with self.assertRaisesRegex(storage.Refused,'To power off anyway'):
+            self.shutdown(self.busy_on('/dev/sda2'),now=1000.0+storage.ANYWAY_SECONDS+1)
+        # Another drive busy than the one the person was told of: told again, not passed.
+        self.disk('sdb','1-1.4',9,['1']);self.mount('9:1','/media/pi/SECOND');self.lock('sdb','sdb1')
+        with self.assertRaisesRegex(storage.Refused,'USB SECOND is still in use'):
+            self.shutdown(self.busy_on('/dev/sdb1'),now=1000.0+storage.ANYWAY_SECONDS+2)
+        # A file that is not an offer is none; and a shutdown that needs none clears it.
+        for text in ['broken','[]','{"until":"soon","drives":[]}','{"until":9e9,"drives":"all"}',
+                     '{"until":true,"drives":[["sdb","19"]]}','{"until":9e9,"drives":[[["sdb"],{}],["sdb"],["sdb",19]]}']:
+            state.write_text(text)
+            with self.assertRaisesRegex(storage.Refused,'To power off anyway'):self.shutdown(self.busy_on('/dev/sdb1'))
+        self.assertEqual(self.shutdown(self.command)['status'],'safe');self.assertFalse(state.exists())
+
+    def test_the_error_names_a_busy_drive_in_plain_characters_and_says_so_when_it_cannot_offer(self):
+        self.remove_mount('8:2');self.mount('8:2','/media/pi/<b>MIX&\\040SET<b>'+'X'*40);self.lock('sda','sda1','sda2')
+        with self.assertRaisesRegex(storage.Refused,'^USB bMIX SETb'+'X'*23+' is still in use, and is write-protected'):
+            self.shutdown(self.busy_on('/dev/sda2'))
+        # Nowhere to keep the offer: no promise is made that could not be kept.
+        blocked=self.root/'run/blocked';blocked.write_text('a file, not a folder')
+        with self.assertRaisesRegex(storage.Refused,'^USB is still in use or could not be safely removed. Keep it connected.$'):
+            storage.remove(self.root,shutdown=True,run=self.busy_on('/dev/sda2'),sleep=lambda _:None,
+                           state=blocked/'cranium-shutdown-anyway.json')
+
+    def test_a_busy_usb_that_is_not_write_protected_always_stops_shutdown(self):
+        state=self.root/'run/cranium-shutdown-anyway.json'
+        def stopped_however_often():
+            for _ in range(2):
+                with self.assertRaisesRegex(storage.Refused,'still in use or could not be safely removed'):
+                    self.shutdown(self.busy_on('/dev/sda2'))
+            self.assertFalse(state.exists())
+        stopped_however_often()  # No kernel flag at all.
+        self.lock('sda','sda1');self.lock('sda2',value='0');stopped_however_often()  # Off on the busy partition.
+        self.lock('sda2');self.lock('sda1',value='0');stopped_however_often()  # Off on its mounted sibling.
+        self.lock('sda1');self.remove_mount('8:2');self.mount('8:2','/media/pi/MUSIC\\040A','rw')
+        stopped_however_often()  # Locked in the kernel, but mounted writable.
+
+    def test_eject_and_a_call_without_a_place_for_the_offer_never_leave_a_busy_drive(self):
+        self.lock('sda','sda1','sda2')
+        with self.assertRaisesRegex(storage.Refused,'still in use'):self.eject(self.busy_on('/dev/sda2'))
+        with self.assertRaisesRegex(storage.Refused,'still in use'):
+            storage.remove(self.root,shutdown=True,run=self.busy_on('/dev/sda2'),sleep=lambda _:None)
+        self.assertFalse(any(a[1]=='power-off' for a in self.calls))
 
     def test_successful_exit_without_actual_unmount_is_failure(self):
         def command(args,**kwargs):return subprocess.CompletedProcess(args,0,'','')

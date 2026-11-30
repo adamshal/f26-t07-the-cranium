@@ -108,6 +108,33 @@ def protect_system(root, target):
     return mounted
 
 
+def system_drive(root, target):
+    """Whether the system itself runs from this drive: its root, boot files or swap."""
+    mounted = related_mounts(root, target)
+    if any(m['path'] == '/' or m['path'] == '/boot' or m['path'].startswith('/boot/')
+           for m in mounted):
+        return True
+    devices = ['/dev/' + n for n in target['nodes']]
+    for line in (root / 'proc/swaps').read_text().splitlines()[1:]:
+        source = line.split()[0]
+        if source in devices or any(source.startswith(m['path'].rstrip('/') + '/') for m in mounted):
+            return True
+    return False
+
+
+def write_protected(root, target):
+    """Every mount of this drive is read-only, and so is each mounted node in the kernel."""
+    for entry in related_mounts(root, target):
+        name = next(n for n, number in target['nodes'].items() if number == entry['dev'])
+        try:
+            kernel = read(root / 'sys/class/block' / name / 'ro') == '1'
+        except OSError:
+            kernel = False
+        if 'ro' not in entry['options'] or not kernel:
+            return False
+    return True
+
+
 def usb_drives(root):
     targets = []
     for node in sorted((root / 'sys/class/block').iterdir()):
@@ -146,20 +173,58 @@ def set_read_only(root, device, opener=os.open, ioctl=fcntl.ioctl, closer=os.clo
     return {'status': 'locked', 'device': device, 'disk_sequence': target['sequence']}
 
 
-def execute(args, run):
+# A file closed a moment ago can still hold an unmount up: a refused one is tried again
+# for a few seconds. A command that does not answer at all is not.
+BUSY_TRIES, BUSY_WAIT = 5, 1
+# How long the offer to shut down with a busy, write-protected USB stands.
+ANYWAY_SECONDS = 60
+
+
+class Busy(Refused):
+    """An unmount that UDisks refused: the drive is still in use."""
+
+
+def execute(args, run, sleep=None, tries=1):
+    for attempt in range(tries):
+        try:
+            result = run(args, capture_output=True, text=True, timeout=15, check=False)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise Refused('USB removal did not finish. Keep it connected and try again.') from error
+        if not result.returncode:
+            return
+        if attempt + 1 < tries:
+            sleep(BUSY_WAIT)
+    detail = (result.stderr or result.stdout).strip()[-220:]
+    raise (Busy if tries > 1 else Refused)('USB is still in use or could not be safely removed. ' + detail)
+
+
+def anyway_offered(state, busy, clock):
+    """Whether the person was told of exactly these busy drives, and confirmed shutdown again in time."""
     try:
-        result = run(args, capture_output=True, text=True, timeout=15, check=False)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        raise Refused('USB removal did not finish. Keep it connected and try again.') from error
-    if result.returncode:
-        detail = (result.stderr or result.stdout).strip()[-220:]
-        raise Refused('USB is still in use or could not be safely removed. ' + detail)
+        offer = json.loads(state.read_text())
+        state.unlink()
+    except (OSError, ValueError):
+        return False
+    if not (isinstance(offer, dict) and isinstance(offer.get('until'), (int, float)) and
+            not isinstance(offer['until'], bool) and isinstance(offer.get('drives'), list)):
+        return False
+    told = {(d[0], d[1]) for d in offer['drives']
+            if isinstance(d, list) and len(d) == 2 and all(isinstance(part, str) for part in d)}
+    return clock() <= offer['until'] and {(t['disk'], t['sequence']) for t in busy} <= told
+
+
+def offer_anyway(state, busy, clock):
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text(json.dumps({'until': clock() + ANYWAY_SECONDS,
+                                 'drives': [[t['disk'], t['sequence']] for t in busy]}) + '\n')
 
 
 def remove(root, device=None, mount=None, shutdown=False, run=subprocess.run,
-           progress=lambda _: None, sleep=time.sleep):
+           progress=lambda _: None, sleep=time.sleep, state=None, clock=time.time):
+    busy = []
     if shutdown:
-        targets = usb_drives(root)
+        # The drive the system itself runs from is the OS's to unmount, as it powers off.
+        targets = [t for t in usb_drives(root) if not system_drive(root, t)]
     else:
         if not mount or not (mount.startswith('/media/') or mount.startswith('/run/media/')):
             raise Refused('Select a mounted music USB first.')
@@ -183,11 +248,25 @@ def remove(root, device=None, mount=None, shutdown=False, run=subprocess.run,
             same(root, target)
             name = next(n for n, number in target['nodes'].items() if number == entry['dev'])
             progress(f'Safely unmounting USB {index+1} of {len(targets)}… keep it connected.')
-            execute(['/usr/bin/udisksctl', 'unmount', '--block-device', '/dev/' + name,
-                     '--no-user-interaction'], run)
+            try:
+                execute(['/usr/bin/udisksctl', 'unmount', '--block-device', '/dev/' + name,
+                         '--no-user-interaction'], run, sleep, BUSY_TRIES)
+            except Busy:
+                same(root, target)
+                # Shutdown only, and only a drive nothing can write to: the OS unmounts it
+                # as it powers off, if the person confirms that once more.
+                if not shutdown or state is None or not write_protected(root, target):
+                    raise
+                if not busy or busy[-1]['disk'] != target['disk']:
+                    busy.append({**target, 'labels': []})
+                # The name is the drive's own label: plain characters only, and not many.
+                busy[-1]['labels'].append(re.sub(r'[^\w .-]', '', Path(entry['path']).name)[:32] or name)
+                continue
             same(root, target)
             if any(m['dev'] == entry['dev'] for m in mounts(root)):
                 raise Refused('USB is still mounted. Keep it connected.')
+        if busy and busy[-1]['disk'] == target['disk']:
+            continue
         if related_mounts(root, target):
             raise Refused('Another USB partition is still mounted. Keep it connected.')
         if not shutdown:
@@ -198,22 +277,46 @@ def remove(root, device=None, mount=None, shutdown=False, run=subprocess.run,
             # UDisks success alone is not enough: wait for this disk to disappear.
             for _ in range(30):
                 node = root / 'sys/class/block' / target['disk']
-                if not node.exists():
+                # The kernel removes a disk's partitions before the disk, so only the disk's
+                # own sequence says whether this drive is still there. A new drive under the
+                # old name means the old one is gone.
+                try:
+                    if read(node / 'diskseq') != target['sequence']:
+                        break
+                except FileNotFoundError:
                     break
-                same(root, target);sleep(.1)
+                sleep(.1)
             else:
                 raise Refused('USB removal is not confirmed. Keep it connected.')
     if shutdown:
         # Re-scan: newly inserted/mounted USBs must not be omitted from shutdown.
-        current = usb_drives(root)
+        current = [t for t in usb_drives(root) if not system_drive(root, t)]
         if {(t['disk'], t['sequence']) for t in current} != {(t['disk'], t['sequence']) for t in targets}:
             raise Refused('USB connections changed during shutdown. Please try again.')
+        left = {t['disk'] for t in busy}
         for target in current:
             same(root, target)
-            if protect_system(root, target):
+            if target['disk'] in left:
+                if not write_protected(root, target):
+                    raise Refused('A busy USB is no longer write-protected. Shutdown was stopped; keep power connected.')
+            elif protect_system(root, target):
                 raise Refused('A USB mounted again. Shutdown was stopped; keep power connected.')
-    return {'status': 'safe', 'operation': 'shutdown-usb' if shutdown else 'eject',
-            'drives': len(targets)}
+        if busy and not anyway_offered(state, busy, clock):
+            try:
+                offer_anyway(state, busy, clock)
+            except OSError as error:
+                raise Refused('USB is still in use or could not be safely removed. Keep it connected.') from error
+            names = ', '.join(label for t in busy for label in t['labels'])
+            raise Refused(f'USB {names} is still in use, and is write-protected. To power off anyway, '
+                          f'confirm SHUT DOWN again within {ANYWAY_SECONDS} seconds; keep the USB connected.')
+    result = {'status': 'safe', 'operation': 'shutdown-usb' if shutdown else 'eject',
+              'drives': len(targets)}
+    if shutdown and state is not None and not busy:
+        state.unlink(missing_ok=True)
+    if busy:
+        # Still mounted read-only, by the person's word: the OS unmounts them as it powers off.
+        result['left_mounted'] = len(busy)
+    return result
 
 
 def log_event(value, path):
@@ -265,8 +368,10 @@ def main():
         else:
             def progress(message):
                 print(json.dumps({'status': 'progress', 'message': message}), flush=True)
+            runtime = os.environ.get('XDG_RUNTIME_DIR') or '/run/user/%d' % os.getuid()
             result = remove(Path('/'), args.device, args.mount,
-                            shutdown=args.action == 'shutdown-usb', progress=progress)
+                            shutdown=args.action == 'shutdown-usb', progress=progress,
+                            state=Path(runtime) / 'cranium-shutdown-anyway.json')
             print(json.dumps(result), flush=True)
         code = 0
     except (OSError, ValueError, Refused) as error:

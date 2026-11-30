@@ -1,5 +1,14 @@
 # Validation and current limits
 
+Latest review fixes to the USB storage helper: see
+[USB-LIFECYCLE.md](USB-LIFECYCLE.md). Host checks pass (93 helper tests, two
+collector tests, 18 controller suites and existing package/preset/XML checks).
+Eleven new helper tests cover a disk whose partitions go before it, a replaced
+name after power-off, the system's own drive at shutdown, a refused unmount
+asked again, and a busy write-protected drive that takes a second confirmation.
+No native code changed: the native and GUI figures in the next paragraph are
+still those of the final code. Not run on a Pi.
+
 Latest local performance shutdown shortcut: see
 [PERFORMANCE-SHUTDOWN.md](PERFORMANCE-SHUTDOWN.md). ARM64 Bookworm selection:
 380 executed, 363 passed, 17 optional fixture skips, zero failures/errors and
@@ -15,6 +24,8 @@ This package includes the preceding USB-lifecycle repair and changes no audio
 DSP, gain, routing or controller mappings. Source and package remain local.
 
 Latest local USB-lifecycle update: see [USB-LIFECYCLE.md](USB-LIFECYCLE.md).
+These figures are of its own run, before the shutdown shortcut above added four
+native tests and its GUI checks; the figures above are of the final code.
 The ARM64 Bookworm release selection executes 376 checks: 359 pass, 17 optional
 fixture checks skip, zero failures/errors; three existing disabled tests remain.
 Root host checks pass (82 helper tests, two collector tests, 18 controller
