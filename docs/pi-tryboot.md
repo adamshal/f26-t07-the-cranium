@@ -28,7 +28,7 @@ enough to come from the nRF over SPI.
 | `pi/cranium.conf.default` | Pi | The health check and its time limit (`CRANIUM_OTA_HEALTH`, `CRANIUM_OTA_CONFIRM_SECONDS`); the audio check (`CRANIUM_OTA_AUDIO_SNAPSHOT`, `CRANIUM_OTA_AUDIO_MAX_AGE`) |
 | `pi/tests/test_cranium_ota.py` | PC, Pi, CI | 39 tests on files that stand for the card's partitions |
 | `pi/tests/test_cranium_fetch.py` | PC | 20 tests of `fetch` against the board's own C code (`pi_delta_harness`, `CRANIUM_PI_HARNESS`); skipped without it, and local CI sets it |
-| `pi/ota/pi_os_signing_pub.pem` | Pi | The public key updates are checked with (to be made: see Step 0) |
+| `pi/ota/pi_os_signing_pub.pem` | Pi | The public key updates are checked with (Ed25519; its private half is the owner's `~/.cranium/pi_os_signing_key.pem`, never in git) |
 
 ## The card
 
