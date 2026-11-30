@@ -14,6 +14,11 @@ navigation button and the left transport readout remain available.
   must also finish before the shutdown service can run.
 - A failed USB operation stops shutdown, displays the error and restores the
   settings controls. Keep power and the USB connected when removal fails.
+- One failure can be confirmed past. A music USB that is still in use after
+  five seconds of trying, but is verified write-protected (read-only mount and
+  read-only in the kernel), is named in the error; a second confirmed
+  SHUT DOWN within 60 seconds powers off and leaves the OS to unmount it.
+  See [USB-LIFECYCLE.md](USB-LIFECYCLE.md).
 
 The touch target uses the space beneath INFO, with a slightly taller transport
 row for easier touch access. It remains part of the fullscreen application;

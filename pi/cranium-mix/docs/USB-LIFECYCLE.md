@@ -43,13 +43,17 @@ Playback on any partition of the selected physical drive and active recording
 block eject. Stopped tracks/previews from that drive are unloaded first. The
 asynchronous helper validates disk identity (including Linux disk sequence),
 normally unmounts every mounted partition, and verifies the mounts disappeared.
-It then requests device-specific UDisks power-off and confirms the disk is gone.
+It then requests device-specific UDisks power-off and confirms the disk is gone:
+by the disk's own sequence, because the kernel takes a disk's partitions away
+before the disk, and a new drive under the old name means the old one is gone.
 Only that verified result permits **Safe to remove**. There is no forced/lazy
 unmount or shared-hub power cycle. A shared multi-drive reader is refused for
 individual eject; use System Shut Down to unmount its drives together.
 
-Busy mounts, connection replacement, command failures and timeouts produce an
-error, never success. Keep the drive connected when an operation fails.
+An unmount that UDisks refuses is asked again for about five seconds, since a
+file closed a moment ago can still hold it up; a command that does not answer
+is not asked again. Busy mounts, connection replacement, command failures and
+timeouts produce an error, never success. Keep the drive connected when an operation fails.
 [UDisks documents the distinction between unmount and safe power-off](https://storaged.org/udisks/docs/udisksctl.1.html).
 
 ## Shutdown with music drives connected
@@ -61,6 +65,23 @@ Only verified completion requests OS shutdown. Failure restores the controls
 and keeps CRANIUM running with an error. There is no separate USB power-off
 operation during this stage; the subsequent OS shutdown handles system storage
 and hardware teardown.
+
+Two cases are left to the OS on purpose:
+
+- **The drive the system itself runs from.** A Pi that boots from a USB drive
+  (an SSD, or its SD card in a USB reader) has that drive among its USB disks.
+  Shutdown leaves it out, with any drive that holds swap: the OS unmounts its
+  own storage as it powers off. Eject and the write lock still refuse it.
+- **A music USB that is still in use but cannot be written to.** If an unmount
+  is still refused after the five seconds, and every mount of that drive is
+  read-only at the filesystem and its node read-only in the kernel, the error
+  names the drive and says so. A second confirmed SHUT DOWN within 60 seconds
+  then powers off, and the OS unmounts the drive on the way down; everything
+  else was unmounted first. The offer is for the drives it named only, and
+  runs out. A busy drive that is not verified read-only at both levels stops
+  shutdown however often it is confirmed. Without this, a drive that will not
+  unmount left the plug as the only way to power off, which is the risk to
+  the SD card described below.
 
 Wait for shutdown to finish and storage activity to stop before removing power.
 Read-only music protection cannot make arbitrary power cuts safe for the Pi's
@@ -83,14 +104,22 @@ existing update workflow still uses one installation reboot.
 
 ## Evidence and remaining checks
 
-- Host checks: 82 helper tests, two diagnostic-collector tests, 18 controller
-  suites and existing preset/package/Windows/XML contracts.
-- ARM64 Debian 12 native release selection: 376 executed, 359 passed, 17 optional
+- Host checks: 93 helper tests, two diagnostic-collector tests, 18 controller
+  suites and existing preset/package/Windows/XML contracts. Eleven of the helper
+  tests came with the review of the pull request: a disk whose partitions go
+  before it, a replaced name after power-off, the system's own drive, a refused
+  unmount asked again, and a busy write-protected drive at shutdown. Those
+  fixes are in the storage helper only; no native code changed for them, and
+  like the rest they have not run on a Pi.
+- ARM64 Debian 12 native release selection, in the run of this update before the
+  shutdown shortcut was added: 376 executed, 359 passed, 17 optional
   external-fixture skips, zero failures/errors; three preexisting disabled tests.
+  The run of the final code, with the shortcut's four tests, is in
+  [VALIDATION.md](VALIDATION.md): 380 executed, 363 passed.
 - Native cases cover whole-drive identity, read-only acceptance, typed async
   acknowledgements, shutdown sequencing, and settings progress/failure recovery.
-- The real fullscreen 800 x 480 app passes 373 GUI assertions and exits with
-  code 0. This checks navigation, performance/settings regressions, a missing
+- The real fullscreen 800 x 480 app passed 373 GUI assertions in that earlier
+  run (390 with the shortcut, in VALIDATION.md) and exits with code 0. This checks navigation, performance/settings regressions, a missing
   source eject error and first-tap shutdown confirmation; it never powers off
   the builder. Actual shutdown success/failure ordering uses mocked services
   in the native tests.
