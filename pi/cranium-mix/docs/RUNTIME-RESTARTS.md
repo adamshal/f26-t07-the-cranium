@@ -24,7 +24,9 @@ diagnostic boot: restore the original normal boot command first, run
 captures, previous/current journals and coredump metadata to `CNDIAG`, then
 automatically reboot normally. Application binaries, profiles, music USBs,
 display configuration and audio settings are preserved. Private staging
-evidence and device identities remain outside Git.
+evidence and device identities remain outside Git. The copied journals and system logs can
+include the Pi's network names and addresses, so the `CNDIAG` output is kept
+out of Git and is not posted.
 
 The collector records unavailable commands and missing/truncated logs without
 aborting the other checks. It uses a new output directory, skips source-file

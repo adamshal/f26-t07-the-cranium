@@ -1,7 +1,7 @@
 #!/bin/bash
 # Restore normal boot before attempting installation; always return to a normal boot.
 set -u
-package=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 1
+package=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd) || exit 1
 exec >> "$package/install.log" 2>&1
 cd "$package" || exit 1
 echo "CRANIUM update: $(date -u)"
