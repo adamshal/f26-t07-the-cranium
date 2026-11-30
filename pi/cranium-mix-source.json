@@ -18,11 +18,16 @@
   "host_checks": "bash pi/cranium-mix/tools/test.sh",
   "hardware_acceptance": "Latest offline update has been staged on the user SD, verified after remount and safely ejected. On-device installation and physical Pi/FLX4 shutdown/USB acceptance remain pending.",
   "integration_scope": "Application source update. Cloud, Nordic firmware, collector and OTA integration code are preserved.",
-  "group_application_source_tree": "f349443bc2a61235e7072bcb196e9cbf37c7bcaa",
+  "group_application_source_tree": "c5e4993f36b50aaf902ca76e9d5d2f4e8f4f0790",
   "native_engine_matches_canonical": true,
   "group_preserved_changes_from_canonical": [
     "cranium-nauticmixxx/cranium/pi/install.sh",
-    "docs/RUNTIME-RESTARTS.md"
+    "cranium-nauticmixxx/cranium/pi/storage.py",
+    "cranium-nauticmixxx/cranium/test_storage.py",
+    "docs/PERFORMANCE-SHUTDOWN.md",
+    "docs/RUNTIME-RESTARTS.md",
+    "docs/USB-LIFECYCLE.md",
+    "docs/VALIDATION.md"
   ],
-  "group_preserved_changes_note": "Preserve the already-merged CDPATH shell quoting fix and runtime-log privacy documentation. Native engine, UI and USB protection implementation match the tested canonical release."
+  "group_preserved_changes_note": "Preserve the already-merged CDPATH shell quoting fix and runtime-log privacy documentation, and the review fixes of the USB storage helper with their host tests and documentation (the wait after power-off, the system's own drive at shutdown, a refused unmount asked again, a busy write-protected drive at shutdown), which the canonical source does not have yet. Native engine and UI match the tested canonical release."
 }
