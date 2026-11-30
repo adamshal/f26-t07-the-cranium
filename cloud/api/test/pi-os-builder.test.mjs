@@ -18,9 +18,11 @@ function sources(releases, version, limit) {
     'out = delta_sources([{"sk": v} for v in data["releases"]], data["version"], *([data["limit"]] if "limit" in data else []))',
     'print(json.dumps([item["sk"] for item in out]))',
   ].join('\n');
-  const run = spawnSync('python3', ['-c', code], {
+  // -B and PYTHONDONTWRITEBYTECODE: no __pycache__ in cloud/pi-os-builder/, which deploy.sh checks after the tests.
+  const run = spawnSync('python3', ['-B', '-c', code], {
     input: JSON.stringify({ releases, version, ...(limit === undefined ? {} : { limit }) }),
     encoding: 'utf8',
+    env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
   });
   assert.equal(run.status, 0, run.stderr);
   return JSON.parse(run.stdout);
