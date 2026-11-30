@@ -104,14 +104,94 @@ class Units(unittest.TestCase):
             self.assertFalse([l for l in lines if "CRANIUM_CONF" in l or re.search(r"/home/\S*/(cranium|\.config)", l)], name)
 
     def test_setup_installs_the_code_the_units_need(self):
+        # cranium-install-ota does it, for cranium-ab-setup's new card and for every release
+        # (cranium-make-release), as the read-only root keeps nothing installed later.
         with open(os.path.join(PI, "bin", "cranium-ab-setup")) as f:
+            self.assertIn('"$PI/bin/cranium-install-ota" "$work/root"', f.read())
+        with open(os.path.join(PI, "bin", "cranium-make-release")) as f:
+            self.assertIn('"cranium-install-ota"', f.read())
+        with open(os.path.join(PI, "bin", "cranium-install-ota")) as f:
             text = f.read()
-        self.assertIn("dest=/usr/local/lib/cranium-ota", text)
+        self.assertIn('dest="$root/usr/local/lib/cranium-ota"', text)
+        for unit in ("cranium-update-confirm.service", "cranium-update-fetch.service", "cranium-update-fetch.timer"):
+            self.assertIn(unit, text, unit)
+        self.assertIn("timers.target.wants", text)
         for need in ("cranium_ota.py", "cranium_fetch.py", "cranium_link.py", "cranium-update", "cranium-env",
                      "cranium-link", "pi_os_signing_pub.pem", "cranium.conf.default"):
             self.assertIn(need, text, need)
         self.assertNotIn("/home/cranium/cranium/pi#", text, "units are no longer rewritten to a home path")
 
+
+    def test_install_ota_puts_the_fetch_timer_into_a_root(self):
+        """The fix for a Pi that only took updates over SSH: every release carries the services itself."""
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, "etc", "systemd", "system"))
+            conf = os.path.join(root, "usr", "local", "lib", "cranium-ota", "cranium.conf")
+            env = dict(os.environ, CRANIUM_ASSUME_ROOT="1")
+            for _ in range(2):  # twice: a second install changes nothing it should keep
+                subprocess.run(["bash", os.path.join(PI, "bin", "cranium-install-ota"), root], env=env, check=True,
+                               capture_output=True)
+                with open(conf, "a") as f:
+                    f.write("#owner's setting\n")
+            units = os.path.join(root, "etc", "systemd", "system")
+            timer = os.path.join(units, "timers.target.wants", "cranium-update-fetch.timer")
+            self.assertEqual(os.readlink(timer), "../cranium-update-fetch.timer")
+            self.assertTrue(os.path.isfile(os.path.join(units, "cranium-update-fetch.service")))
+            self.assertTrue(os.path.islink(os.path.join(units, "multi-user.target.wants",
+                                                        "cranium-update-confirm.service")))
+            dest = os.path.join(root, "usr", "local", "lib", "cranium-ota")
+            for need in ("cranium_ota.py", "cranium_fetch.py", "bin/cranium-update", "ota/pi_os_signing_pub.pem"):
+                self.assertTrue(os.path.isfile(os.path.join(dest, need)), need)
+            with open(conf) as f:
+                self.assertEqual(f.read().count("#owner's setting"), 2, "an existing cranium.conf is kept")
+            with open(os.path.join(units, "cranium-update-fetch.service")) as f:
+                self.assertIn("ExecStart=/usr/local/lib/cranium-ota/bin/cranium-update fetch", f.read())
+            # Every unit runs only the root-owned copy, never code from /home.
+            for unit in ("cranium-update-confirm.service", "cranium-update-fetch.service"):
+                with open(os.path.join(units, unit)) as f:
+                    starts = [line for line in f.read().splitlines() if line.startswith("ExecStart=")]
+                self.assertTrue(starts, unit)
+                for line in starts:
+                    self.assertTrue(line.startswith("ExecStart=/usr/local/lib/cranium-ota/"), line)
+            # Nothing installed is group- or other-writable; the scripts are 0755, the rest 0644.
+            scripts = {os.path.join(dest, "bin", n) for n in ("cranium-update", "cranium-env", "cranium-link")}
+            for folder, _, files in os.walk(dest):
+                for name in files:
+                    path = os.path.join(folder, name)
+                    mode = os.stat(path).st_mode & 0o777
+                    self.assertEqual(mode, 0o755 if path in scripts else 0o644, path)
+            for unit in ("cranium-update-confirm.service", "cranium-update-fetch.service", "cranium-update-fetch.timer"):
+                self.assertEqual(os.stat(os.path.join(units, unit)).st_mode & 0o777, 0o644, unit)
+
+    def test_install_ota_refuses_the_running_system_unless_named(self):
+        import subprocess
+        import tempfile
+        env = dict(os.environ, CRANIUM_ASSUME_ROOT="1")
+        script = os.path.join(PI, "bin", "cranium-install-ota")
+        for target in ("/", "/.", "//"):
+            run = subprocess.run(["bash", script, target], env=env, capture_output=True, text=True)
+            self.assertNotEqual(run.returncode, 0, target)
+            self.assertIn("is the running system", run.stderr)
+        with tempfile.TemporaryDirectory() as d:
+            link = os.path.join(d, "root")
+            os.symlink("/", link)
+            run = subprocess.run(["bash", script, link], env=env, capture_output=True, text=True)
+            self.assertIn("is the running system", run.stderr)
+
+    def test_make_release_runs_only_code_root_alone_can_change(self):
+        import importlib.machinery
+        import importlib.util
+        import tempfile
+        path = os.path.join(PI, "bin", "cranium-make-release")
+        loader = importlib.machinery.SourceFileLoader("cranium_make_release", path)
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as d:   # this user's, as a checkout in /home is
+            with self.assertRaises(SystemExit) as stop:
+                module.root_owned_only(d)
+            self.assertIn("is not root's alone", str(stop.exception))
 
 if __name__ == "__main__":
     unittest.main()

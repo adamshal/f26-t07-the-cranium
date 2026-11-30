@@ -4,9 +4,11 @@
 // cancellation. The files are the ones the Pi's own cranium_ota.py make wrote (fixtures/pi-os.json).
 
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createPublicKey } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { parsePiJobId } from '../src/lib/pi-images.mjs';
 import {
@@ -40,6 +42,10 @@ const SILENT = 'cranium-0123456789abcdef'; // a Pi build whose Pi has not said w
 const PLAIN = 'cranium-2222222222222222'; // no Pi build
 
 const fileOf = (part) => Buffer.from(part.file, 'base64');
+
+const FIXTURE_MANIFEST = () => JSON.parse(tarMembers(fileOf(FIXTURE.delta))[0].data.toString('utf8'));
+const FIXTURE_TO = () => FIXTURE_MANIFEST().to;
+const FIXTURE_PARTS = () => FIXTURE_MANIFEST().parts;
 
 /** What the Firmware page sends: the tar's first two members, and the size and SHA-256 of the whole file. */
 function described(part, notes = '') {
@@ -551,6 +557,388 @@ test('an upload described with other sizes gets fresh keys and the new sizes', a
   const item = await world.fake.getFleetItem({ pk: 'PIOS', sk: '1.4.0' });
   assert.equal(item.sourceBootSize, 32);
   assert.equal(item.sourceRootSize, 48);
+});
+
+// --- images over 5 GB in parts, and deltas made on demand ------------------------------------------------
+
+test("a Pi's 6 GiB root goes up in parts, under pi-os-sources/; in one PUT it is refused, in words", async () => {
+  const { world, manager } = setup();
+  const sizes = { version: '1.5.0', boot: { size: 536870912 }, root: { size: 6442450944 }, notes: '' };
+  const single = await world.call('POST', '/api/pi-os/releases', { as: manager, body: sizes });
+  assert.equal(single.status, 422, JSON.stringify(single.body));
+  assert.equal(single.body.error.code, 'pi_source_too_large');
+  assert.match(single.body.error.message, /in parts/);
+  const created = await world.call('POST', '/api/pi-os/releases', { as: manager, body: { ...sizes, parts: true } });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  assert.match(created.body.update.sourceRoot, /^pi-os-sources\/1\.5\.0-[0-9a-f]{16}-root\.img$/);
+  const { root, boot } = created.body.uploads;
+  assert.equal(root.method, 'parts');
+  assert.equal(root.parts.length, 24);
+  assert.deepEqual(
+    root.parts.map((part) => part.number),
+    Array.from({ length: 24 }, (_, i) => i + 1)
+  );
+  assert.equal(
+    root.parts.reduce((sum, part) => sum + part.size, 0),
+    6442450944
+  );
+  assert.equal(root.parts[1].first, 256 * 1024 ** 2);
+  assert.equal(boot.parts.length, 2);
+  const listed = (await world.call('GET', '/api/pi-os', { as: manager })).body;
+  assert.equal(listed.maxSourcePartsSize, 64 * 1024 ** 3);
+  // Asking again for the same sizes hands out the same uploads, so a broken send can carry on.
+  const again = await world.call('POST', '/api/pi-os/releases', { as: manager, body: { ...sizes, parts: true } });
+  assert.equal(again.body.uploads.root.uploadId, root.uploadId);
+});
+
+/** A release sent in parts, joined, as scripts/console/upload-pi-os-images.py does it. */
+async function sentInParts(world, manager, version, bytes = { boot: Buffer.alloc(16, 1), root: Buffer.alloc(16, 2) }) {
+  const created = await world.call('POST', '/api/pi-os/releases', {
+    as: manager,
+    body: { version, boot: { size: bytes.boot.length }, root: { size: bytes.root.length }, notes: '', parts: true },
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const done = {};
+  for (const name of ['boot', 'root']) {
+    const upload = created.body.uploads[name];
+    done[name] = {
+      uploadId: upload.uploadId,
+      parts: upload.parts.map((part) => ({
+        number: part.number,
+        etag: world.fake.piUploads.receivePart(
+          upload.uploadId,
+          part.number,
+          bytes[name].subarray(part.first, part.first + part.size)
+        ),
+      })),
+    };
+  }
+  return { created, done };
+}
+
+test('the parts are joined only when every one is named in order with its ETag; then the build starts', async () => {
+  const { world, manager } = setup();
+  const { created, done } = await sentInParts(world, manager, '1.5.0');
+  const path = '/api/pi-os/releases/1.5.0/complete';
+  const wrong = await world.call('POST', path, {
+    as: manager,
+    body: { ...done, root: { ...done.root, parts: [{ number: 1, etag: '"nope"' }] } },
+  });
+  assert.equal(wrong.status, 409, JSON.stringify(wrong.body));
+  assert.equal(wrong.body.error.code, 'pi_source_parts_refused');
+  const missing = await world.call('POST', path, { as: manager, body: { boot: done.boot, root: { uploadId: 'x' } } });
+  assert.equal(missing.status, 400);
+  const joined = await world.call('POST', path, { as: manager, body: done });
+  assert.equal(joined.status, 200, JSON.stringify(joined.body));
+  assert.equal(world.fake.piUploads.object(created.body.update.sourceRoot).size, 16);
+  // A retry after a lost answer is fine: both images are there.
+  assert.equal((await world.call('POST', path, { as: manager, body: {} })).status, 200);
+  const started = await world.call('POST', '/api/pi-os/1.5.0/build', { as: manager, body: {} });
+  assert.equal(started.status, 202, JSON.stringify(started.body));
+});
+
+/** A release as the builder leaves it: active, images hashed, and its packages. */
+async function built(world, version, variants = []) {
+  const { created, done } = await sentInParts(world, world.manager, version);
+  assert.equal(
+    (await world.call('POST', `/api/pi-os/releases/${version}/complete`, { as: world.manager, body: done })).status,
+    200
+  );
+  const item = await world.fake.getFleetItem({ pk: 'PIOS', sk: version });
+  const changed = await world.fake.updateFleetItem({
+    pk: 'PIOS',
+    sk: version,
+    rev: item.rev,
+    set: {
+      status: 'active',
+      variants,
+      sourceBootSha256: 'a'.repeat(64),
+      sourceRootSha256: 'b'.repeat(64),
+      signatureChecked: true,
+    },
+  });
+  assert.equal(changed.ok, true);
+  return created;
+}
+
+const variantOf = (part) => {
+  const [manifest, signature] = tarMembers(fileOf(part));
+  const from = decodeUpdateManifest(manifest.data.toString('utf8')).from?.version ?? null;
+  return {
+    from,
+    object: `firmware/pi-os-built/pi-os-${part.version}-${from === null ? 'full' : `from-${from}`}-${part.sha256}.update`,
+    size: part.size,
+    sha256: part.sha256,
+    manifest: manifest.data.toString('utf8'),
+    signature: signature.data.toString('hex'),
+  };
+};
+
+test("a delta from a board's known version is made on demand, and Deploy starts it by itself", async () => {
+  const env = {
+    SIGNING_PUBLIC_KEY_B64: FW_KEY,
+    PI_OS_PUBLIC_KEY_B64: FIXTURE.publicKey,
+    PI_OS_BUILDER_ENABLED: 'true',
+  };
+  const world = createTestConsole({ env });
+  world.manager = world.addUser('manager', ['release-managers']);
+  for (const [thing, os] of [
+    [BOARD, '1.2.1'],
+    [BEHIND, '1.1.0'],
+  ]) {
+    world.fake.addThing(thing);
+    world.fake.device(thing).report({
+      fw: { version: '1.20.0+0', confirmed: true },
+      uptime: 60,
+      pi: {
+        card: 'ready',
+        version: '',
+        generation: 1,
+        step: 'idle',
+        done: 0,
+        total: 0,
+        os: { version: os, slot: 'a', last: 'confirmed', file: 'none', result: 'none', done: 0, size: 0 },
+      },
+    });
+  }
+  await built(world, '1.1.0');
+  await built(world, '1.3.0', [variantOf(FIXTURE.delta)]); // from 1.2.1 only
+  const deploy = (things) =>
+    world.call('POST', '/api/pi-os/1.3.0/deploy', { as: world.manager, body: { things, note: '' } });
+
+  // The board with a package goes now; the one on 1.1.0 waits for its delta, named in the answer.
+  const first = await deploy([BOARD, BEHIND]);
+  assert.equal(first.status, 201, JSON.stringify(first.body));
+  assert.deepEqual(first.body.waiting, [{ from: '1.1.0', boards: [BEHIND] }]);
+  assert.equal(JSON.parse(world.fake.calls.find((c) => c.method === 'createJob').args[0].document).pi.from, '1.2.1');
+  assert.deepEqual(world.fake.piUploads.builds, [{ version: '1.3.0', from: '1.1.0' }]);
+  const listed = (await world.call('GET', '/api/pi-os', { as: world.manager })).body.updates;
+  assert.equal(listed.find((u) => u.version === '1.3.0').deltaBuilds['1.1.0'].status, 'building');
+  // Asked again while it builds, alone: no second task, and a clear answer.
+  const again = await deploy([BEHIND]);
+  assert.equal(again.body.error.code, 'pi_os_delta_building');
+  assert.match(again.body.error.message, /from 1\.1\.0 to 1\.3\.0/);
+  const asked = await world.call('POST', '/api/pi-os/1.3.0/deltas', { as: world.manager, body: { from: '1.1.0' } });
+  assert.equal(asked.status, 202);
+  assert.equal(asked.body.delta, 'building');
+  assert.equal(world.fake.piUploads.builds.length, 1);
+
+  // Not from a release the console has no images of, nor from a newer one.
+  const none = await world.call('POST', '/api/pi-os/1.3.0/deltas', { as: world.manager, body: { from: '1.0.0' } });
+  assert.equal(none.body.error.code, 'pi_os_no_source');
+  const newer = await world.call('POST', '/api/pi-os/1.1.0/deltas', { as: world.manager, body: { from: '1.3.0' } });
+  assert.equal(newer.body.error.code, 'pi_os_not_newer');
+  // A delta that is there already is ready, with no build.
+  const ready = await world.call('POST', '/api/pi-os/1.3.0/deltas', { as: world.manager, body: { from: '1.2.1' } });
+  assert.equal(ready.status, 200);
+  assert.equal(ready.body.delta, 'ready');
+});
+
+async function builderWorld() {
+  const env = {
+    SIGNING_PUBLIC_KEY_B64: FW_KEY,
+    PI_OS_PUBLIC_KEY_B64: FIXTURE.publicKey,
+    PI_OS_BUILDER_ENABLED: 'true',
+  };
+  const world = createTestConsole({ env });
+  world.manager = world.addUser('manager', ['release-managers']);
+  world.fake.addThing(BEHIND);
+  world.fake.device(BEHIND).report({
+    fw: { version: '1.20.0+0', confirmed: true },
+    uptime: 60,
+    pi: {
+      card: 'ready',
+      version: '',
+      generation: 1,
+      step: 'idle',
+      done: 0,
+      total: 0,
+      os: { version: '1.1.0', slot: 'a', last: 'confirmed', file: 'none', result: 'none', done: 0, size: 0 },
+    },
+  });
+  await built(world, '1.1.0');
+  await built(world, '1.3.0', [variantOf(FIXTURE.delta)]);
+  return world;
+}
+
+test('a delta start that ECS throws on is not left building, so the next deploy tries again', async () => {
+  const world = await builderWorld();
+  const original = world.fake.startPiOsBuild;
+  world.fake.startPiOsBuild = async () => {
+    throw new Error('ThrottlingException');
+  };
+  const failed = await world.call('POST', '/api/pi-os/1.3.0/deltas', { as: world.manager, body: { from: '1.1.0' } });
+  assert.ok(failed.status >= 500, JSON.stringify(failed.body));
+  assert.deepEqual((await world.fake.getFleetItem({ pk: 'PIOS', sk: '1.3.0' })).deltaBuilds, {});
+  world.fake.startPiOsBuild = original;
+  const retried = await world.call('POST', '/api/pi-os/1.3.0/deltas', { as: world.manager, body: { from: '1.1.0' } });
+  assert.equal(retried.status, 202, JSON.stringify(retried.body));
+});
+
+test('a delta whose build failed is not restarted by Deploy, only when asked for again', async () => {
+  const world = await builderWorld();
+  const item = await world.fake.getFleetItem({ pk: 'PIOS', sk: '1.3.0' });
+  const failure = {
+    status: 'failed',
+    startedAt: '2026-11-30T00:00:00.000Z',
+    failure: 'the stored 1.1.0 root image failed its SHA-256 check',
+  };
+  assert.equal(
+    (
+      await world.fake.updateFleetItem({
+        pk: 'PIOS',
+        sk: '1.3.0',
+        rev: item.rev,
+        set: { deltaBuilds: { '1.1.0': failure } },
+      })
+    ).ok,
+    true
+  );
+  const deploy = await world.call('POST', '/api/pi-os/1.3.0/deploy', {
+    as: world.manager,
+    body: { things: [BEHIND], note: '' },
+  });
+  assert.equal(deploy.body.error.code, 'pi_os_wrong_start');
+  assert.match(deploy.body.error.message, /failed to build: the stored 1\.1\.0 root image/);
+  assert.equal(world.fake.piUploads.builds.length, 0);
+  const asked = await world.call('POST', '/api/pi-os/1.3.0/deltas', { as: world.manager, body: { from: '1.1.0' } });
+  assert.equal(asked.status, 202);
+  assert.equal(world.fake.piUploads.builds.length, 1);
+});
+
+test('without the builder on the stack, a delta on demand is a clear refusal', async () => {
+  const { world, manager } = setup();
+  world.manager = manager;
+  await built(world, '1.1.0');
+  await built(world, '1.3.0');
+  const asked = await world.call('POST', '/api/pi-os/1.3.0/deltas', { as: manager, body: { from: '1.1.0' } });
+  assert.equal(asked.status, 409, JSON.stringify(asked.body));
+  assert.equal(asked.body.error.code, 'pi_os_builder_unavailable');
+});
+
+test('one golden release at a time, and the images of a release the console holds go to a release manager', async () => {
+  const { world, manager, viewer } = setup();
+  world.manager = manager;
+  await built(world, '1.5.0');
+  await built(world, '1.6.0');
+  const none = await world.call('GET', '/api/pi-os/golden/images', { as: manager });
+  assert.equal(none.status, 404, JSON.stringify(none.body));
+  assert.equal(none.body.error.code, 'no_golden_pi_os');
+
+  const made = await world.call('POST', '/api/pi-os/1.5.0/golden', { as: manager, body: {} });
+  assert.equal(made.status, 200, JSON.stringify(made.body));
+  assert.equal(made.body.update.golden, true);
+  assert.equal((await world.call('POST', '/api/pi-os/1.5.0/golden', { as: viewer, body: {} })).status, 403);
+  const images = await world.call('GET', '/api/pi-os/golden/images', { as: manager });
+  assert.equal(images.status, 200, JSON.stringify(images.body));
+  assert.equal(images.body.version, '1.5.0');
+  assert.equal(images.body.root.size, 16);
+  assert.equal(images.body.root.sha256, 'b'.repeat(64));
+  assert.match(images.body.boot.url, /^https:\/\/bucket\.s3\.example\/pi-os-sources\/1\.5\.0-[0-9a-f]{16}-boot\.img\?/);
+  assert.equal((await world.call('GET', '/api/pi-os/1.5.0/images', { as: viewer })).status, 403);
+  assert.ok(world.fake.auditLog().some((item) => item.action === 'firmware.pi_download' && item.target === '1.5.0'));
+
+  // Another one golden: the first no longer is.
+  assert.equal((await world.call('POST', '/api/pi-os/1.6.0/golden', { as: manager, body: {} })).status, 200);
+  const listed = (await world.call('GET', '/api/pi-os', { as: manager })).body.updates;
+  assert.deepEqual(
+    listed.filter((u) => u.golden).map((u) => u.version),
+    ['1.6.0']
+  );
+  assert.equal(listed.find((u) => u.version === '1.5.0').imagesHeld, true);
+
+  // An uploaded file has no images to be golden with, or to download.
+  assert.equal((await uploaded(world, manager, FIXTURE.delta)).status, 200);
+  const file = await world.call('POST', '/api/pi-os/1.3.0/golden', { as: manager, body: {} });
+  assert.equal(file.body.error.code, 'pi_os_no_images');
+  assert.equal(
+    (await world.call('GET', '/api/pi-os/1.3.0/images', { as: manager })).body.error.code,
+    'pi_os_no_images'
+  );
+});
+
+/** A real downgrade file from the Pi's own make, with a throwaway key: 1.5.0, from 1.8.0. */
+function downgradeFile() {
+  const code = [
+    'import base64, json, os, subprocess, sys, tempfile',
+    `sys.path.insert(0, ${JSON.stringify(fileURLToPath(new URL('../../../pi/', import.meta.url)))})`,
+    'import cranium_ota as ota',
+    'd = tempfile.mkdtemp()',
+    'p = lambda n: os.path.join(d, n)',
+    'key = p("k.pem")',
+    'subprocess.run(["openssl", "genpkey", "-algorithm", "ed25519", "-out", key], check=True)',
+    'pub = subprocess.run(["openssl", "pkey", "-in", key, "-pubout", "-outform", "DER"], check=True, capture_output=True).stdout',
+    'boot = bytearray(8 * 4096); boot[100:121] = b"root=PARTLABEL=root_a"',
+    'for n, data in (("b", boot), ("r18", b"\\x18" * 8 * 4096), ("r15", b"\\x15" * 8 * 4096)):',
+    '    open(p(n), "wb").write(data)',
+    'out = p("down.update")',
+    'import io, contextlib',
+    'with contextlib.redirect_stdout(io.StringIO()):',
+    '    ota.make_update("1.5.0", p("b"), p("r15"), key, out, old_boot=p("b"), old_root=p("r18"), old_version="1.8.0", downgrade=True)',
+    'data = open(out, "rb").read()',
+    'import hashlib',
+    'print(json.dumps({"file": base64.b64encode(data).decode(), "size": len(data), "sha256": hashlib.sha256(data).hexdigest(), "publicKey": base64.b64encode(pub).decode()}))',
+  ].join('\n');
+  const run = spawnSync('python3', ['-B', '-c', code], {
+    encoding: 'utf8',
+    env: { ...process.env, PYTHONDONTWRITEBYTECODE: '1' },
+  });
+  assert.equal(run.status, 0, run.stderr);
+  return JSON.parse(run.stdout);
+}
+
+test('a signed downgrade is kept under its own key and goes only to a Pi on the release it starts from', async () => {
+  const down = downgradeFile();
+  const world = createTestConsole({ env: { SIGNING_PUBLIC_KEY_B64: FW_KEY, PI_OS_PUBLIC_KEY_B64: down.publicKey } });
+  const manager = world.addUser('manager', ['release-managers']);
+  const os = (version) => ({
+    card: 'ready',
+    version: '',
+    generation: 1,
+    step: 'idle',
+    done: 0,
+    total: 0,
+    os: { version, slot: 'a', last: 'confirmed', file: 'none', result: 'none', done: 0, size: 0 },
+  });
+  for (const [thing, version] of [
+    [BOARD, '1.8.0'],
+    [BEHIND, '1.6.0'],
+  ]) {
+    world.fake.addThing(thing);
+    world.fake.device(thing).report({ fw: { version: '1.20.0+0', confirmed: true }, uptime: 60, pi: os(version) });
+  }
+  const made = await world.call('POST', '/api/pi-os', { as: manager, body: described(down) });
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  assert.equal(made.body.update.key, '1.5.0-from-1.8.0');
+  assert.equal(made.body.update.downgrade, true);
+  assert.equal(world.fake.piUploads.receive(piOsObjectKey('1.5.0', down.sha256), fileOf(down)).stored, true);
+  const checked = await world.call('POST', '/api/pi-os/1.5.0-from-1.8.0/verify', { as: manager });
+  assert.equal(checked.status, 200, JSON.stringify(checked.body));
+  const deploy = (things) =>
+    world.call('POST', '/api/pi-os/1.5.0-from-1.8.0/deploy', { as: manager, body: { things, note: 'back to golden' } });
+  assert.equal((await deploy([BEHIND])).body.error.code, 'pi_os_wrong_start');
+  const sent = await deploy([BOARD]);
+  assert.equal(sent.status, 201, JSON.stringify(sent.body));
+  const job = JSON.parse(world.fake.calls.find((item) => item.method === 'createJob').args[0].document);
+  assert.deepEqual([job.pi.version, job.pi.from, job.pi.sha256], ['1.5.0', '1.8.0', down.sha256]);
+  // An ordinary update file of 1.5.0 is another key: a downgrade never takes a release's own version.
+  assert.equal((await world.call('GET', '/api/pi-os', { as: manager })).body.updates[0].key, '1.5.0-from-1.8.0');
+});
+
+test('a manifest that says downgrade must go to an older version, from a release', () => {
+  const base = { format: 1, version: '1.5.0', to: FIXTURE_TO(), parts: FIXTURE_PARTS() };
+  assert.throws(
+    () => decodeUpdateManifest(JSON.stringify({ ...base, downgrade: true, from: null })),
+    /never a full image/
+  );
+  const from = { version: '1.4.0', boot: FIXTURE_TO().boot, root: FIXTURE_TO().root };
+  assert.throws(() => decodeUpdateManifest(JSON.stringify({ ...base, downgrade: true, from })), /not older than/);
+  assert.throws(
+    () => decodeUpdateManifest(JSON.stringify({ ...base, downgrade: false, from: { ...from, version: '1.4.0' } })),
+    /only ever true/
+  );
+  assert.throws(() => decodeUpdateManifest(JSON.stringify({ ...base, floor: '1.6.0' })), /no newer than the release/);
+  assert.throws(() => decodeUpdateManifest(JSON.stringify({ ...base, floor: 'x' })), /no newer than the release/);
 });
 
 test("the builder's copy of cranium_ota.py is the Pi's, byte for byte", () => {

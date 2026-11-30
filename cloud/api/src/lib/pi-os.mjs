@@ -36,6 +36,13 @@ export const PI_OS_PK = 'PIOS';
 
 // A version as the Pi's version_key() takes it: whole numbers between dots, and the board's 31 characters.
 export const PI_OS_VERSION = /^(?=.{1,31}$)\d+(\.\d+)*$/;
+/** The key of a downgrade update: the version it goes back to and the one it starts from (1.5.0-from-1.8.0). */
+export const PI_OS_DOWNGRADE_KEY = /^(?=.{1,70}$)(\d+(?:\.\d+)*)-from-(\d+(?:\.\d+)*)$/;
+
+/** Where a Pi OS update is kept: its version, or for a downgrade, "<version>-from-<from>". */
+export function piOsKeyOf(version, from, downgrade) {
+  return downgrade ? `${version}-from-${from}` : version;
+}
 // What the console checks before the board serves it: every byte of the file is hashed on its way through.
 export const MAX_UPDATE_SIZE = 256 * 1024 * 1024;
 // The Pi's on-card file size and job document use a uint32. Builder output bypasses the
@@ -113,7 +120,14 @@ export function decodeUpdateManifest(text) {
     if (!isObject(m.from) || versionKey(m.from.version) === null) {
       throw new UpdateFileError('The version the delta starts from is not whole numbers between dots.');
     }
-    if (!isNewer(m.version, m.from.version)) {
+    if (m.downgrade === true) {
+      // Signed as a way back (cranium_ota.py make --downgrade): to an older release, from exactly this one.
+      if (!isNewer(m.from.version, m.version)) {
+        throw new UpdateFileError(
+          `A downgrade goes to an older version: ${m.version} is not older than ${m.from.version}.`
+        );
+      }
+    } else if (!isNewer(m.version, m.from.version)) {
       throw new UpdateFileError(`${m.version} is not newer than ${m.from.version}, the version it starts from.`);
     }
     from = {
@@ -125,7 +139,15 @@ export function decodeUpdateManifest(text) {
   const to = isObject(m.to) ? m.to : null;
   const parts = isObject(m.parts) ? m.parts : null;
   if (to === null || parts === null) throw new UpdateFileError('The manifest has no images or parts.');
-  const out = { version: m.version, from, to: {}, parts: {} };
+  if (m.downgrade !== undefined && m.downgrade !== true) throw new UpdateFileError('"downgrade" is only ever true.');
+  // The anti-rollback floor (cranium_ota.py make --floor): a version, at most the release's own.
+  if (m.floor !== undefined && (versionKey(m.floor) === null || isNewer(m.floor, m.version))) {
+    throw new UpdateFileError('"floor" is a version no newer than the release itself.');
+  }
+  if (m.downgrade === true && from === null) {
+    throw new UpdateFileError('A downgrade is a delta from the release a Pi runs, never a full image.');
+  }
+  const out = { version: m.version, from, to: {}, parts: {}, downgrade: m.downgrade === true };
   for (const name of PARTS) {
     out.to[name] = image(to[name], `${name} image`);
     const part = parts[name];
@@ -320,6 +342,9 @@ function text(value, max) {
   return typeof value === 'string' && value.length <= max ? value : '';
 }
 
+/** Where source images sent in parts are kept: outside firmware/, whose write-once rule a part cannot meet. */
+export const PI_OS_SOURCE_PREFIX = 'pi-os-sources/';
+
 /** A stored Pi OS update, checked, or null if the item is not one. */
 export function piOsUpdateFromItem(item) {
   if (!isObject(item)) return null;
@@ -357,14 +382,25 @@ export function piOsUpdateFromItem(item) {
       item.buildProgress.total >= item.buildProgress.done
         ? { done: item.buildProgress.done, total: item.buildProgress.total, from: text(item.buildProgress.from, 31) }
         : null;
-    const sourcePrefix = `firmware/pi-os-source-${item.version}-`;
-    const sourceKeysHold =
-      typeof item.sourceBoot === 'string' &&
-      item.sourceBoot.startsWith(sourcePrefix) &&
-      /^[0-9a-f]{16}-boot\.img$/.test(item.sourceBoot.slice(sourcePrefix.length)) &&
-      typeof item.sourceRoot === 'string' &&
-      item.sourceRoot.startsWith(sourcePrefix) &&
-      /^[0-9a-f]{16}-root\.img$/.test(item.sourceRoot.slice(sourcePrefix.length));
+    // Sources are kept under firmware/ (one PUT each, up to 5 GB) or, sent in parts, under pi-os-sources/.
+    const sourceKeyHolds = (key, name) =>
+      typeof key === 'string' &&
+      [`firmware/pi-os-source-${item.version}-`, `${PI_OS_SOURCE_PREFIX}${item.version}-`].some(
+        (prefix) => key.startsWith(prefix) && new RegExp(`^[0-9a-f]{16}-${name}\\.img$`).test(key.slice(prefix.length))
+      );
+    const sourceKeysHold = sourceKeyHolds(item.sourceBoot, 'boot') && sourceKeyHolds(item.sourceRoot, 'root');
+    // Deltas built on demand onto an active release (POST /api/pi-os/{version}/deltas): from -> its build.
+    const deltaBuilds = {};
+    if (isObject(item.deltaBuilds)) {
+      for (const [from, build] of Object.entries(item.deltaBuilds)) {
+        if (versionKey(from) === null || !isObject(build) || !['building', 'failed'].includes(build.status)) continue;
+        deltaBuilds[from] = {
+          status: build.status,
+          startedAt: ISO_TIME.test(build.startedAt ?? '') ? build.startedAt : null,
+          failure: text(build.failure, 240),
+        };
+      }
+    }
     if (
       versionKey(item.version) === null ||
       !PI_OS_STATUSES.includes(item.status) ||
@@ -383,6 +419,7 @@ export function piOsUpdateFromItem(item) {
       return null;
     return {
       version: item.version,
+      key: item.version,
       from: null,
       status: item.status,
       variants,
@@ -392,6 +429,12 @@ export function piOsUpdateFromItem(item) {
       sourceRootSize: rootSize,
       signatureChecked: item.signatureChecked === true,
       buildProgress: progress,
+      deltaBuilds,
+      // The release new Pis start from (cranium-flash-golden): one at a time, POST /api/pi-os/{version}/golden.
+      golden: item.golden === true,
+      imagesHeld: HEX64.test(item.sourceBootSha256 ?? '') && HEX64.test(item.sourceRootSha256 ?? ''),
+      sourceBootSha256: HEX64.test(item.sourceBootSha256 ?? '') ? item.sourceBootSha256 : '',
+      sourceRootSha256: HEX64.test(item.sourceRootSha256 ?? '') ? item.sourceRootSha256 : '',
       notes: text(item.notes, 500),
       uploadedBy: { sub: text(item.uploadedBy?.sub, 128), email: text(item.uploadedBy?.email, 320) },
       uploadedAt: text(item.uploadedAt, 40),
@@ -424,6 +467,8 @@ export function piOsUpdateFromItem(item) {
     signature: item.signature,
     signatureChecked: item.signatureChecked,
     object: piOsObjectKey(item.version, item.sha256),
+    downgrade: item.downgrade === true && item.from !== null,
+    key: piOsKeyOf(item.version, item.from, item.downgrade === true && item.from !== null),
     notes: text(item.notes, 500),
     uploadedBy: { sub: text(item.uploadedBy?.sub, 128), email: text(item.uploadedBy?.email, 320) },
     uploadedAt: text(item.uploadedAt, 40),

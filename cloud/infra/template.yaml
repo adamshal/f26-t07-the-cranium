@@ -1166,6 +1166,15 @@ Resources:
               - if-none-match
               - content-type
             MaxAge: 600
+      # A Pi OS release's boot and root partitions sent in parts (handlers/pi-os.mjs) under pi-os-sources/: an
+      # upload left unfinished is dropped after two days, so its parts are not kept, and paid for, forever.
+      LifecycleConfiguration:
+        Rules:
+          - Id: AbortUnfinishedPiOsSources
+            Status: Enabled
+            Prefix: pi-os-sources/
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 2
 
   FirmwareBucketPolicy:
     Type: AWS::S3::BucketPolicy
@@ -1194,6 +1203,17 @@ Resources:
             Condition:
               'Null':
                 s3:if-none-match: 'true'
+          # A Pi OS release's own images, sent in parts (handlers/pi-os.mjs): a part upload cannot carry
+          # "only if new", so the write-once rule above cannot cover them; the bucket is versioned, so an
+          # overwrite keeps the old bytes, and no one deletes them or an older version of them. The builder
+          # also checks their SHA-256 before every build.
+          - Sid: DenyDeletingPiOsSources
+            Effect: Deny
+            Principal: '*'
+            Action:
+              - s3:DeleteObject
+              - s3:DeleteObjectVersion
+            Resource: !Sub '${FirmwareBucket.Arn}/pi-os-sources/*'
           # A revoked image stops downloading at once, also through presigned URLs
           # that were issued before the revocation.
           - Sid: DenyDownloadingRevokedFirmware
@@ -1302,7 +1322,10 @@ Resources:
             Statement:
               - Effect: Allow
                 Action: [s3:GetObject]
-                Resource: !Sub '${FirmwareBucket.Arn}/firmware/pi-os-source-*'
+                Resource:
+                  - !Sub '${FirmwareBucket.Arn}/firmware/pi-os-source-*'
+                  # Images over 5 GB, sent in parts: outside firmware/, whose write-once rule a part cannot meet.
+                  - !Sub '${FirmwareBucket.Arn}/pi-os-sources/*'
               - Effect: Allow
                 Action: [s3:PutObject]
                 Resource: !Sub '${FirmwareBucket.Arn}/firmware/pi-os-built/*'
@@ -1897,6 +1920,14 @@ Resources:
                 Effect: Allow
                 Action: s3:GetObject
                 Resource: !Sub '${FirmwareBucket.Arn}/firmware/*'
+              # A Pi OS release's images sent in parts: start, presign the parts of, join and check one. No
+              # delete; an unfinished one is dropped by the bucket's lifecycle rule. Boards never read these.
+              - Sid: StorePiOsSources
+                Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:GetObject
+                Resource: !Sub '${FirmwareBucket.Arn}/pi-os-sources/*'
               - Sid: StartPiOsBuilder
                 Effect: Allow
                 Action: ecs:RunTask

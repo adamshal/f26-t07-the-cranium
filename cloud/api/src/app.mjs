@@ -522,6 +522,23 @@ export function createApp({
       action: 'firmware.pi_upload',
       maxBody: SMALL_BODY_LIMIT,
     }),
+    route('POST', '/api/pi-os/releases/{version}/complete', piOs.completeSources, {
+      action: 'firmware.pi_upload',
+      maxBody: SMALL_BODY_LIMIT,
+    }),
+    route('POST', '/api/pi-os/{version}/golden', piOs.golden, {
+      action: 'firmware.pi_golden',
+      maxBody: SMALL_BODY_LIMIT,
+    }),
+    route('GET', '/api/pi-os/{version}/images', piOs.images, {
+      action: 'firmware.pi_download',
+      maxBody: 0,
+      read: true,
+    }),
+    route('POST', '/api/pi-os/{version}/deltas', piOs.deltas, {
+      action: 'firmware.pi_verify',
+      maxBody: SMALL_BODY_LIMIT,
+    }),
     route('POST', '/api/pi-os/{version}/build', piOs.build, {
       action: 'firmware.pi_verify',
       maxBody: SMALL_BODY_LIMIT,

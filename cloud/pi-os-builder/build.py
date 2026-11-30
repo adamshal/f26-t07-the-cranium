@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Build signed Pi OS full and per-release delta packages in a Fargate task."""
+"""Build signed Pi OS full and per-release delta packages in a Fargate task.
+
+PI_OS_VERSION alone: the release being built ("building"), its full package and deltas from the latest
+releases before it (delta_sources). With PI_OS_FROM too: one delta, from that release to this active one, made
+on demand (POST /api/pi-os/{version}/deltas, or Deploy for a board whose Pi runs a version no package starts
+from) and added to its packages; deltaBuilds[PI_OS_FROM] says how it went.
+"""
 
 import hashlib
 import json
@@ -39,6 +45,7 @@ def main():
     table_name = require("STATE_TABLE")
     secret_arn = require("PI_OS_SIGNING_SECRET_ARN")
     version = require("PI_OS_VERSION")
+    on_demand = os.environ.get("PI_OS_FROM", "") or None
     table = None
 
     try:
@@ -46,7 +53,12 @@ def main():
         table = boto3.resource("dynamodb", region_name=region).Table(table_name)
 
         current = table.get_item(Key={"pk": "PIOS", "sk": version}, ConsistentRead=True).get("Item")
-        if not current or current.get("status") != "building":
+        if on_demand is not None:
+            if not current or current.get("status") != "active":
+                raise RuntimeError("an on-demand delta goes onto an active release")
+            if any(item.get("from") == on_demand for item in current.get("variants", [])):
+                return  # made meanwhile
+        elif not current or current.get("status") != "building":
             raise RuntimeError("release is not in the building state")
 
         secret = boto3.client("secretsmanager", region_name=region).get_secret_value(SecretId=secret_arn)
@@ -72,7 +84,12 @@ def main():
             and item.get("sourceBootSize")
             and item.get("sourceRootSize")
         ]
-        old_releases = delta_sources(old_releases, version)
+        if on_demand is not None:
+            old_releases = [item for item in old_releases if item["sk"] == on_demand]
+            if not old_releases:
+                raise RuntimeError(f"the console holds no images of {on_demand}")
+        else:
+            old_releases = delta_sources(old_releases, version)
         old_releases_by_version = {item["sk"]: item for item in old_releases}
 
         with tempfile.TemporaryDirectory(prefix="pi-os-") as work:
@@ -94,21 +111,32 @@ def main():
             s3.download_file(bucket, current["sourceRoot"], new_root)
             boot_sha256 = image_digest(new_boot, current["sourceBootSize"])
             root_sha256 = image_digest(new_root, current["sourceRootSize"])
+            if on_demand is not None and (boot_sha256, root_sha256) != (
+                current["sourceBootSha256"], current["sourceRootSha256"]
+            ):
+                raise RuntimeError("the stored images are not the ones the release was built from")
 
             variants = []
-            targets = [(None, None, None)]
+            # On demand: the one delta asked for. Otherwise the full package and the deltas from delta_sources.
+            targets = [] if on_demand is not None else [(None, None, None)]
             for old in old_releases:
                 targets.append((old["sk"], old["sourceBoot"], old["sourceRoot"]))
-            table.update_item(
-                Key={"pk": "PIOS", "sk": version},
-                ConditionExpression="#status = :building",
-                UpdateExpression="SET buildProgress = :progress",
-                ExpressionAttributeNames={"#status": "status"},
-                ExpressionAttributeValues={
-                    ":building": "building",
-                    ":progress": {"done": 0, "total": len(targets), "from": ""},
-                },
-            )
+            def progress(done, start):
+                # A release being built shows how far it is; an on-demand delta has deltaBuilds instead.
+                if on_demand is not None:
+                    return
+                table.update_item(
+                    Key={"pk": "PIOS", "sk": version},
+                    ConditionExpression="#status = :building",
+                    UpdateExpression="SET buildProgress = :progress",
+                    ExpressionAttributeNames={"#status": "status"},
+                    ExpressionAttributeValues={
+                        ":building": "building",
+                        ":progress": {"done": done, "total": len(targets), "from": start},
+                    },
+                )
+
+            progress(0, "")
 
             for index, (old_version, old_boot_key, old_root_key) in enumerate(targets, start=1):
                 output = os.path.join(work, "update.tar")
@@ -175,23 +203,22 @@ def main():
                     "manifest": manifest,
                     "signature": signature,
                 })
-                table.update_item(
-                    Key={"pk": "PIOS", "sk": version},
-                    ConditionExpression="#status = :building",
-                    UpdateExpression="SET buildProgress = :progress",
-                    ExpressionAttributeNames={"#status": "status"},
-                    ExpressionAttributeValues={
-                        ":building": "building",
-                        ":progress": {
-                            "done": index, "total": len(targets), "from": old_version or "full",
-                        },
-                    },
-                )
+                progress(index, old_version or "full")
                 os.remove(output)
                 if old_version is not None:
                     os.remove(old_boot)
                     os.remove(old_root)
 
+        if on_demand is not None:
+            # Added to the packages the release has, only while it is still active.
+            table.update_item(
+                Key={"pk": "PIOS", "sk": version},
+                ConditionExpression="#status = :active",
+                UpdateExpression="SET variants = list_append(variants, :variants) REMOVE deltaBuilds.#from",
+                ExpressionAttributeNames={"#status": "status", "#from": on_demand},
+                ExpressionAttributeValues={":active": "active", ":variants": variants},
+            )
+            return
         table.update_item(
             Key={"pk": "PIOS", "sk": version},
             ConditionExpression="#status = :building",
@@ -212,6 +239,18 @@ def main():
             ReturnValues="NONE",
         )
     except Exception as error:
+        if on_demand is not None and table is not None:
+            # The release stays as it was; only this delta's build is marked failed.
+            try:
+                table.update_item(
+                    Key={"pk": "PIOS", "sk": version},
+                    UpdateExpression="SET deltaBuilds.#from = :failed",
+                    ExpressionAttributeNames={"#from": on_demand},
+                    ExpressionAttributeValues={":failed": {"status": "failed", "failure": str(error)[:240]}},
+                )
+            except Exception as marking:
+                print(f"could not mark the delta's build failed: {marking}", flush=True)
+            raise
         try:
             if table is None:
                 raise RuntimeError("the release table could not be opened")
