@@ -5,6 +5,7 @@
 #include <QFileInfo>
 #include <QStorageInfo>
 #include <QString>
+#include <QRegularExpression>
 #include <algorithm>
 #include <limits>
 #include <utility>
@@ -54,4 +55,18 @@ class UsbStorageInfo {
     qint64 m_available=0;
     bool m_ready=false,m_readOnly=true;
 };
+inline bool kernelUsbWriteProtected(const QByteArray& device) {
+#ifdef Q_OS_LINUX
+    const auto name=QString::fromLocal8Bit(device).section('/',-1);
+    if(!QRegularExpression("^sd[a-z]+[0-9]*$").match(name).hasMatch())return false;
+    QFile flag("/sys/class/block/"+name+"/ro");
+    return flag.open(QIODevice::ReadOnly) && flag.read(16).trimmed()=="1";
+#else
+    Q_UNUSED(device);return false;
+#endif
+}
+inline QString musicUsbProtectionError(bool appliance,bool filesystemReadOnly,bool kernelReadOnly) {
+    if(!appliance || (filesystemReadOnly && kernelReadOnly))return {};
+    return "USB protection is not active. Safely remove and reconnect this drive.";
+}
 } // namespace rx3

@@ -1836,6 +1836,15 @@ TEST_F(RekordboxUsbSessionAudioTest, OptionalRealExportPerformanceMetadataSurviv
     if(!output.isEmpty()) {QFile file(output);ASSERT_TRUE(file.open(QIODevice::WriteOnly));file.write(QJsonDocument(report).toJson());}
 }
 
+TEST(RekordboxUsbSessionTest, ApplianceDoesNotAcceptAnUnprotectedWritableExport) {
+    QTemporaryDir volume;const auto original=database(rows());ASSERT_TRUE(write(pdb(volume),original));
+    const auto previous=qgetenv("CRANIUM_APPLIANCE");
+    struct Restore {QByteArray value;~Restore(){if(value.isNull())qunsetenv("CRANIUM_APPLIANCE");else qputenv("CRANIUM_APPLIANCE",value);}} restore{previous};
+    qputenv("CRANIUM_APPLIANCE","1");
+    RekordboxUsbSession session(volume.path());EXPECT_FALSE(session.load());EXPECT_FALSE(session.catalog());
+    EXPECT_TRUE(session.error().contains("protection"));
+    QFile exportFile(pdb(volume));ASSERT_TRUE(exportFile.open(QIODevice::ReadOnly));EXPECT_EQ(original,exportFile.readAll());
+}
 TEST(RekordboxUsbSessionTest, CraniumApplianceRefusesAllExportWritesBeforeCreatingAnyFiles) {
     QTemporaryDir volume;const auto original=database(rows());ASSERT_TRUE(write(pdb(volume),original));
     ASSERT_TRUE(write(volume.filePath("Contents/test.mp3"),"audio"));

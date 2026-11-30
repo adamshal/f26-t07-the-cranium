@@ -112,7 +112,7 @@
                           <ObjectName>CraniumTouchNavigation</ObjectName>
                           <Layout>horizontal</Layout><Size>0me,64f</Size>
                         </WidgetGroup>
-						<WidgetGroup><ObjectName>RX3TopbarWrapper</ObjectName><Size>0me,48f</Size><Layout>vertical</Layout><Children>
+						<WidgetGroup><ObjectName>RX3TopbarWrapper</ObjectName><Size>0me,60f</Size><Layout>vertical</Layout><Children>
                         <SingletonContainer><ObjectName>Topbar_Singleton</ObjectName></SingletonContainer>
                         </Children><Connection><ConfigKey>[Tab],library</ConfigKey><BindProperty>visible</BindProperty><Transform><Not/></Transform></Connection></WidgetGroup>
 						<WidgetStack currentpage="[Tab],current">

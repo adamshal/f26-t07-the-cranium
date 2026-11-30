@@ -170,6 +170,9 @@ DeviceSnapshot inspectDevice(const QString& root) {
     }
     result.mountIdentity=storage.device();
     protectRoot(root);
+    const auto protection=rx3::musicUsbProtectionError(qEnvironmentVariableIntValue("CRANIUM_APPLIANCE")==1,
+            storage.isReadOnly(),rx3::kernelUsbWriteProtected(storage.device()));
+    if(!protection.isEmpty()) {result.state=DeviceState::Unreadable;result.error=protection;return result;}
     QFile file(result.databasePath);
     if (!file.open(QIODevice::ReadOnly)) {
         result.state = DeviceState::Unreadable;

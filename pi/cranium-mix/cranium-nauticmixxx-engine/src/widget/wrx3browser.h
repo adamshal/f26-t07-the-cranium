@@ -1173,7 +1173,9 @@ class WRx3Browser : public QWidget, public WBaseWidget {
         bool busy=ControlObject::get(ConfigKey("[Recording]","status"))>0;
         const auto loaded=[&](const QString& group) {
             const auto track=PlayerInfo::instance().getTrackInfo(group);
-            return track && track->getLocation().startsWith(root+"/");
+            if(!track)return false;
+            return track->getLocation().startsWith(root+"/") ||
+                    rx3::sameUsbDisk(QStorageInfo(track->getLocation()).device(),storage.device());
         };
         for(int deck=1;deck<=4;++deck) {
             const auto group=QString("[Channel%1]").arg(deck);
@@ -1194,7 +1196,7 @@ class WRx3Browser : public QWidget, public WBaseWidget {
             rx3::unmountMusicUsb(this,root,device,[this](QString error) {
                 m_ejecting=false;m_ejectUsb->setEnabled(true);
                 m_ejectNotice->setText(error.isEmpty()?"USB ejected. Safe to remove.":error);
-            });
+            },[this](QString message){m_ejectNotice->setText(message);});
         });
     }
     void showSources() {

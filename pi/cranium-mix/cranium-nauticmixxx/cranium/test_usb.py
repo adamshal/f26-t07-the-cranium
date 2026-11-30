@@ -127,6 +127,21 @@ class UsbStartupTests(unittest.TestCase):
         self.assertIn('USB storage is mounted', self.start(sleep=sleep)['reason'])
         self.assertEqual(self.calls, [])
 
+    def test_unmounted_usb_storage_is_also_refused(self):
+        self.block('8:0', 'platform/usb1/1-1/1-1.2/block/sda')
+        self.assertIn('storage is attached', self.start()['reason'])
+        self.assertEqual(self.power_calls(), [])
+
+    def test_storage_interface_before_block_enumeration_is_refused(self):
+        self.write('sys/bus/usb/devices/1-1.3:1.0/bInterfaceClass', '08')
+        self.assertIn('mass storage', self.start()['reason'])
+        self.assertEqual(self.power_calls(), [])
+
+    def test_storage_interface_appearing_during_grace_is_refused(self):
+        def sleep(_):self.write('sys/bus/usb/devices/1-1.3:1.0/bInterfaceClass', '08')
+        self.assertIn('mass storage', self.start(sleep=sleep)['reason'])
+        self.assertEqual(self.power_calls(), [])
+
     def test_missing_hub_or_tool_does_not_guess(self):
         (self.root / usb.TOOL).unlink()
         self.assertIn('unavailable', self.start()['reason'])

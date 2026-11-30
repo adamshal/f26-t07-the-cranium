@@ -95,9 +95,12 @@ Mixxx rotates `mixxx.log` each time it starts (to `mixxx.log.1`, ...). The colle
 ## With CRANIUM Mix
 
 The native touchscreen application in [`cranium-mix/`](cranium-mix/README.md) is
-updated through the harmonic key-browser release (`1405e71`, November 30, 2026).
-It includes the recent audio protection, controller startup, Master Level, CFX,
-channel LED, session played-tag and related-key browsing changes. Exact source
+updated through the USB-safety and performance-shutdown release (`419e082`,
+November 30, 2026). It includes kernel/filesystem read-only music inputs,
+verified whole-drive eject and USB unmounting before shutdown, plus a two-tap
+SHUT DOWN / red CONFIRM button beneath INFO. The recent audio protection,
+controller startup, Master Level, CFX, channel LED, session played-tag and
+related-key browsing changes remain included. Exact source
 provenance and application validation are in
 [`cranium-mix-source.json`](cranium-mix-source.json); build instructions are in
 [`cranium-mix/README.md`](cranium-mix/README.md).

@@ -58,13 +58,22 @@ def capture():
             except (OSError,subprocess.TimeoutExpired):evidence['analog_mixer'][control]={'status':'unavailable'}
     # Bounded diagnostic copies before replacing the app. Never touch music USBs.
     evidence['previous_app']={}
-    for name in ('startup-performance.json','performance.json','nauticmixxx.log','media.log'):
+    for name in ('startup-performance.json','performance.json','nauticmixxx.log','media.log','usb-lifecycle.jsonl','usb-mounts.jsonl'):
         path=Path('/home/pi/.local/state/cranium')/name
         try:
             if path.is_symlink():continue
             with path.open('rb') as stream:
                 stream.seek(0,2);stream.seek(max(0,stream.tell()-262144))
                 evidence['previous_app'][name]=stream.read(262144).decode('utf-8','replace')
+        except OSError:pass
+    for name,path in [('usb_guard','/var/lib/cranium/usb-guard.jsonl'),
+                      ('mounts','/proc/self/mountinfo')]:
+        try:
+            with Path(path).open('rb') as stream:
+                # procfs streams do not support SEEK_END, unlike regular logs.
+                if name != 'mounts':
+                    stream.seek(0,2);stream.seek(max(0,stream.tell()-32768))
+                evidence[name]=stream.read(32768).decode('utf-8','replace')
         except OSError:pass
     for name,command in [('throttling',['vcgencmd','get_throttled']),
                          ('kernel',['dmesg','--level=err,warn']),

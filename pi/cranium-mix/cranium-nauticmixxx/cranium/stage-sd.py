@@ -102,6 +102,12 @@ shutil.copyfile(work / 'PI-TRIAL.md', target / 'README.txt')
 (target / 'cmdline.before.sha256').write_text(hashlib.sha256(before).hexdigest() + '  cmdline.before.txt\n')
 installer.verify_archive(target)
 installer.verify_helpers(target)
+# Disable the old shared-power recovery before the first update boot too.
+# Its marker is removed only after the new storage guards are installed.
+storage_spec = importlib.util.spec_from_file_location('stage_storage', work / 'pi/storage.py')
+storage_guard = importlib.util.module_from_spec(storage_spec)
+storage_spec.loader.exec_module(storage_guard)
+storage_guard.stage_boot_guard(volume, manifest['engine_commit'])
 after = before.rstrip(b'\r\n') + suffix.encode() + b'\n'
 # Preserve this FAT directory entry too; cmdline.txt is the final commit.
 with (volume / 'cmdline.txt').open('r+b') as stream:

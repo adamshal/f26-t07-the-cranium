@@ -2911,6 +2911,13 @@ WEffectSelector#RX3BeatFxSelector {
 #RX3RecordDot { font-size: 12px; }
 #RX3Clock { font-family: "Arial"; font-size: 13px; }
 #RX3InfoLabel { background: #000; border: 0; font-size: 17px; font-weight: normal; min-width: 76px; max-width: 76px; }
+#CraniumShutdownSlot { background: #000; padding: 0; margin: 0; border: 0; qproperty-layoutSpacing: 0; }
+#CraniumShutdownShortcut {
+  background: #1b1d20; color: #eee; border: 1px solid #617482;
+  border-radius: 3px; padding: 0; margin: 0; font-size: 18px; font-weight: bold;
+}
+#CraniumShutdownShortcut[confirmation="true"] { background: #bf292e; color: #fff; border-color: #ff7478; }
+#CraniumShutdownShortcut:pressed { background: #444; }
 #RX3PerformanceArea { border: 0; qproperty-layoutSpacing: 0; }
 #RX3WaveformRightGap { background: #000; border: 0; margin: 0; padding: 0; }
 #WaveformsContent { qproperty-layoutSpacing: 0; }
