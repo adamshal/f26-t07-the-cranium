@@ -15,7 +15,7 @@ import time
 import uuid
 
 HELPERS = ('installer.py', 'install.sh', 'launch.py', 'app-menu.sh', 'session.py',
-           'kiosk.py', 'diag.py', 'appliance.py', 'media.py', 'performance.py', 'usb.py', 'start.png')
+           'kiosk.py', 'diag.py', 'appliance.py', 'media.py', 'performance.py', 'usb.py', 'storage.py', 'start.png')
 
 
 def verify_helpers(package):
@@ -200,7 +200,7 @@ def install(package):
         raise RuntimeError("Protected music USB mounting requires udiskie. Existing app was not replaced.")
     boot_changes = startup.boot_plan()
     for name in ('launch.py', 'app-menu.sh', 'session.py', 'kiosk.py', 'media.py',
-                 'performance.py', 'usb.py', 'start.png', 'appliance.py'):
+                 'performance.py', 'usb.py', 'storage.py', 'start.png', 'appliance.py'):
         if not (package / name).is_file():
             raise RuntimeError('Incomplete startup update: ' + name)
     diagnostic_spec = importlib.util.spec_from_file_location('cranium_diag', package / 'diag.py')
@@ -275,13 +275,18 @@ def install(package):
     for target_name, source_name in [('cranium-media', 'media.py'),
                                      ('cranium-performance', 'performance.py'),
                                      ('cranium-appliance', 'appliance.py'),
-                                     ('cranium-usb', 'usb.py')]:
+                                     ('cranium-usb', 'usb.py'), ('cranium-storage', 'storage.py')]:
         atomic_write(Path('/usr/local/bin') / target_name, (package / source_name).read_bytes(), 0o755)
     usb_spec = importlib.util.spec_from_file_location('cranium_usb', package / 'usb.py')
     usb = importlib.util.module_from_spec(usb_spec)
     usb_spec.loader.exec_module(usb)
+    storage_spec = importlib.util.spec_from_file_location('cranium_storage', package / 'storage.py')
+    storage = importlib.util.module_from_spec(storage_spec)
+    storage_spec.loader.exec_module(storage)
+    atomic_write('/etc/udev/rules.d/98-cranium-usb-readonly.rules', storage.RULE)
     atomic_write('/etc/systemd/system/cranium-usb-startup.service', usb.SERVICE)
     atomic_write('/etc/systemd/system/sysinit.target.d/cranium-usb.conf', usb.DROPIN)
+    storage.finish_boot_guard(Path('/boot/firmware'))
     atomic_write('/usr/local/share/cranium/start.png', (package / 'start.png').read_bytes())
     atomic_write(sway, kiosk.configure_sway(desktop.read_text()).encode())
     os.chown(sway, user.pw_uid, user.pw_gid)
@@ -326,7 +331,8 @@ def install(package):
             'bitedj_application_and_profile_changed': False, 'original_mixxx_changed': False,
             'physical_playback_tested': False, 'cranium_appliance_shell': True,
             'startup_revision': 'appliance-v1', 'quiet_boot': True,
-            'boot_usb_recovery': 'Pi 4, once before graphical login; mounted USB storage blocks recovery',
+            'boot_usb_recovery': 'Pi 4, once before graphical login; any attached USB storage blocks shared-power recovery',
+            'music_usb_protection': 'kernel and filesystem read-only required; verified whole-drive eject and shutdown unmounts',
             'startup_source_commit': startup_metadata['source_commit'],
             'performance_capture': '30-second delay, 120-second bounded low-priority capture',
             'startup_restore': 'sudo cranium-appliance restore ' + str(backup)}

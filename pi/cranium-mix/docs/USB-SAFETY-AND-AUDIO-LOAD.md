@@ -1,5 +1,10 @@
 # Music USB protection and two-deck audio load
 
+The November 30 [USB-lifecycle update](USB-LIFECYCLE.md) supersedes the original
+single-partition eject and shutdown implementation below. It adds kernel write
+protection, verified whole-drive removal, explicit shutdown unmounting and
+refusal of shared-port boot resets whenever USB storage is attached.
+
 This local repair follows a physical report of a severe two-deck slowdown and
 an export that became unreadable after power was removed. Software checks do
 not establish the remaining physical drive condition or sustained Pi performance.

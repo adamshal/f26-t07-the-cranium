@@ -175,7 +175,7 @@ class PackagingTests(unittest.TestCase):
 
     def test_only_one_automounter_is_selected_and_missing_backend_is_explicit(self):
         both = {'udiskie': '/usr/bin/udiskie', 'devmon': '/usr/bin/devmon'}
-        self.assertEqual(media.command(both.get, '/tmp/policy.yml'), ['/usr/bin/udiskie', '--no-tray', '--config', '/tmp/policy.yml'])
+        self.assertEqual(media.command(both.get, '/tmp/policy.yml'), ['/usr/bin/udiskie', '--no-tray', '--no-notify', '--no-file-manager', '--no-password-prompt', '--config', '/tmp/policy.yml'])
         self.assertIn('[ro, nosuid, nodev, noexec]', media.POLICY)
         with self.assertRaises(RuntimeError):
             media.command({'devmon': '/usr/bin/devmon'}.get)

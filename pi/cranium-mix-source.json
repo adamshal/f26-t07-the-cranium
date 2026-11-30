@@ -2,20 +2,27 @@
   "component": "CRANIUM Mix native DJ application",
   "updated_date": "2026-11-30",
   "path": "pi/cranium-mix",
-  "canonical_source_commit": "1405e71a346e2ce762c8179910aba98b457a76c0",
-  "canonical_source_tree": "c43f27b83205e1de13c6611aaa000955333e774e",
-  "tracked_source_files": 5890,
-  "source_commit_url": "https://github.com/adamshal/cranium-mix/commit/1405e71a346e2ce762c8179910aba98b457a76c0",
+  "canonical_source_commit": "419e08244a4879d301484f9c7fe6e7444ce16521",
+  "canonical_source_tree": "98905d2e948e2bb06f03def8bbd31df69526cfe2",
+  "tracked_source_files": 5896,
+  "source_commit_url": "https://github.com/adamshal/cranium-mix/commit/419e08244a4879d301484f9c7fe6e7444ce16521",
   "target": "Raspberry Pi 4 / ARM64 Debian 12 Bookworm / 800x480 touchscreen / DDJ-FLX4",
   "native_release_checks": {
-    "executed": 370,
-    "passed": 353,
+    "executed": 380,
+    "passed": 363,
     "optional_fixture_skips": 17,
     "preexisting_disabled": 3,
     "failures": 0
   },
-  "native_gui_assertions_passed": 373,
+  "native_gui_assertions_passed": 390,
   "host_checks": "bash pi/cranium-mix/tools/test.sh",
-  "hardware_acceptance": "Latest source is staged on the user SD; key-browser acceptance on physical Pi/FLX4 follows installation.",
-  "integration_scope": "Application source update. Cloud, Nordic firmware, collector and OTA integration code are preserved."
+  "hardware_acceptance": "Latest offline update has been staged on the user SD, verified after remount and safely ejected. On-device installation and physical Pi/FLX4 shutdown/USB acceptance remain pending.",
+  "integration_scope": "Application source update. Cloud, Nordic firmware, collector and OTA integration code are preserved.",
+  "group_application_source_tree": "f349443bc2a61235e7072bcb196e9cbf37c7bcaa",
+  "native_engine_matches_canonical": true,
+  "group_preserved_changes_from_canonical": [
+    "cranium-nauticmixxx/cranium/pi/install.sh",
+    "docs/RUNTIME-RESTARTS.md"
+  ],
+  "group_preserved_changes_note": "Preserve the already-merged CDPATH shell quoting fix and runtime-log privacy documentation. Native engine, UI and USB protection implementation match the tested canonical release."
 }

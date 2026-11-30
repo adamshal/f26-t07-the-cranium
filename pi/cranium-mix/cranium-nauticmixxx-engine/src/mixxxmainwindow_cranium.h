@@ -1,4 +1,6 @@
 #pragma once
+#include "widget/craniumusbsafety.h"
+#include "widget/craniumshutdownbutton.h"
 #include <QDir>
 #include <QFile>
 #include <QProcess>
@@ -176,13 +178,25 @@ void MixxxMainWindow::showCraniumSettings(int page) {
             QTimer::singleShot(0,this,[this]{updateCraniumFullscreen();});
             return enabled?QString("Developer desktop enabled. Use RETURN TO CRANIUM MODE when finished."):QString("Cranium mode restored.");
         };
-        services.shutdown=[this](std::function<void(QString)> complete){
+        services.shutdown=[this](rx3::StorageNotice progress,rx3::StorageNotice complete){
             for(int deck=1;deck<=4;++deck) {
                 const ConfigKey key(QString("[Channel%1]").arg(deck),"play");
                 if(ControlObject::exists(key)&&ControlObject::get(key)>0){complete("Stop playback before shutting down.");return;}
             }
             if(ControlObject::get(ConfigKey("[Recording]","status"))>0){complete("Stop recording before shutting down.");return;}
             if(qEnvironmentVariableIntValue("CRANIUM_APPLIANCE")!=1){complete("Shutdown is available on the CRANIUM device.");return;}
+            rx3::shutdownAfterUsb(this,[] {
+                const auto loaded=PlayerInfo::instance().getLoadedTracks();
+                for(auto it=loaded.cbegin();it!=loaded.cend();++it) {
+                    for(const auto& item:{"play","eject"}) {
+                        const ConfigKey key(it.key(),item);if(!ControlObject::exists(key))continue;
+                        ControlObject::set(key,QString(item)=="play"?0:1);
+                        if(QString(item)=="eject")ControlObject::set(key,0);
+                    }
+                }
+            },[this](rx3::StorageNotice status,rx3::StorageNotice done) {
+                rx3::storageAction(this,{"shutdown-usb"},status,done);
+            },[this](rx3::StorageNotice complete) {
             auto* command=new QProcess(this);auto* timeout=new QTimer(command);timeout->setSingleShot(true);
             auto done=std::make_shared<bool>(false);
             const auto finish=[command,timeout,complete,done](QString error){if(std::exchange(*done,true))return;timeout->stop();complete(error);command->deleteLater();};
@@ -190,6 +204,7 @@ void MixxxMainWindow::showCraniumSettings(int page) {
             connect(command,&QProcess::errorOccurred,this,[finish](QProcess::ProcessError error){if(error==QProcess::FailedToStart)finish("Shutdown service is unavailable.");});
             connect(timeout,&QTimer::timeout,this,[command,finish]{command->kill();finish("Shutdown request timed out. Keep power connected.");});
             command->start("/usr/bin/systemctl",{"poweroff","--no-block"});timeout->start(10000);
+            },progress,complete);
         };
         services.advanced=[this]{if(!craniumDeveloperActive())return;m_pPrefDlg->show();m_pPrefDlg->raise();m_pPrefDlg->activateWindow();};
         services.close=[this]{m_craniumSettings->hide();if(m_pCentralWidget)m_pCentralWidget->show();updateCraniumFullscreen();};
@@ -216,6 +231,21 @@ void MixxxMainWindow::updateCraniumFullscreen() {
 }
 
 void MixxxMainWindow::initializeCraniumAppliance() {
+    connect(this,&MixxxMainWindow::skinLoaded,this,[this] {
+        if(!m_pCentralWidget)return;
+        auto* slot=m_pCentralWidget->findChild<QWidget*>("CraniumShutdownSlot");
+        if(!slot || !slot->layout() || slot->findChild<QPushButton*>("CraniumShutdownShortcut"))return;
+        auto* shutdown=new CraniumShutdownButton(slot,[]()->QString {
+            if(craniumPlaying())return "Stop playback before shutting down.";
+            if(ControlObject::get(ConfigKey("[Recording]","status"))>0)return "Stop recording before shutting down.";
+            return {};
+        },[this] {
+            showCraniumSettings(2);m_craniumSettings->startConfirmedShutdown();
+        },[this](QString error) {
+            showCraniumSettings(2);m_craniumSettings->notice(error);
+        });
+        slot->layout()->addWidget(shutdown);shutdown->show();
+    });
     if(!qEnvironmentVariableIsSet("CRANIUM_APPLIANCE"))return;
     for(const auto* scheme:{"http","https","file","mailto"})QDesktopServices::setUrlHandler(scheme,this,"slotCraniumExternalUrl");
     auto* timer=new QTimer(this);timer->setInterval(500);

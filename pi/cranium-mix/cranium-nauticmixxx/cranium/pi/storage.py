@@ -1,0 +1,287 @@
+#!/usr/bin/python3
+"""Write-protected USB inputs and verified whole-drive removal. Never repairs a disk."""
+import argparse
+import array
+import fcntl
+import json
+import hashlib
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import time
+
+DEVICE = re.compile(r'^/dev/(sd[a-z]+(?:[0-9]+)?)$')
+DISK = re.compile(r'^sd[a-z]+$')
+RULE = b'''# Lock USB storage before UDisks sees the completed udev event.
+ACTION=="add|change", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{CRANIUM_USB_LOCKED}=""
+ACTION=="add|change", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", PROGRAM="/usr/bin/python3 /usr/local/bin/cranium-storage udev /dev/%k", RESULT=="locked", ENV{CRANIUM_USB_LOCKED}="1"
+ACTION=="add|change", SUBSYSTEM=="block", ENV{ID_BUS}=="usb", ENV{CRANIUM_USB_LOCKED}!="1", ENV{UDISKS_IGNORE}="1"
+'''
+BLKROSET, BLKROGET = 0x125d, 0x125e  # Linux include/uapi/linux/fs.h.
+
+
+class Refused(RuntimeError):
+    pass
+
+
+def read(path):
+    return path.read_text().strip()
+
+
+def mounts(root):
+    rows = []
+    for line in (root / 'proc/self/mountinfo').read_text().splitlines():
+        fields = line.split()
+        if len(fields) < 10 or '-' not in fields:
+            raise Refused('Cannot verify mounted storage. Keep the USB connected.')
+        decode = lambda s: re.sub(r'\\([0-7]{3})', lambda m: chr(int(m[1], 8)), s)
+        rows.append({'dev': fields[2], 'path': decode(fields[4]),
+                     'options': fields[5].split(',')})
+    if not rows:
+        raise Refused('Cannot verify mounted storage. Keep the USB connected.')
+    return rows
+
+
+def drive(root, device):
+    match = DEVICE.fullmatch(device) if isinstance(device, str) else None
+    if not match:
+        raise Refused('Select a USB storage device.')
+    node = root / 'sys/class/block' / match[1]
+    path = node.resolve(strict=True)
+    if not path.is_relative_to((root / 'sys/devices').resolve()):
+        raise Refused('Storage identity is unavailable.')
+    disk = path.parent.name if (path / 'partition').exists() else path.name
+    if not DISK.fullmatch(disk):
+        raise Refused('This device is not removable USB storage.')
+    diskpath = (root / 'sys/class/block' / disk).resolve(strict=True)
+    usb = next((p for p in diskpath.parents if (p / 'idVendor').is_file()), None)
+    if usb is None or ((usb / 'bDeviceClass').is_file() and read(usb / 'bDeviceClass') == '09'):
+        raise Refused('This device is not a USB storage drive.')
+    seq = read(diskpath / 'diskseq')
+    if not seq.isdecimal():
+        raise Refused('Cannot verify the USB connection identity.')
+    nodes = {}
+    for candidate in (root / 'sys/class/block').iterdir():
+        resolved = candidate.resolve(strict=True)
+        if resolved == diskpath or (resolved.parent == diskpath and (resolved / 'partition').is_file()):
+            number = read(resolved / 'dev')
+            if not re.fullmatch(r'\d+:\d+', number):
+                raise Refused('Invalid block-device identity.')
+            nodes[candidate.name] = number
+    if match[1] not in nodes or disk not in nodes:
+        raise Refused('USB connection changed. Select it again.')
+    return {'disk': disk, 'sequence': seq, 'sysfs': str(diskpath),
+            'usb': str(usb), 'nodes': nodes}
+
+
+def same(root, expected, check_nodes=True):
+    current = drive(root, '/dev/' + expected['disk'])
+    keys = ('sequence', 'sysfs', 'usb', 'nodes') if check_nodes else ('sequence', 'sysfs', 'usb')
+    if any(current[k] != expected[k] for k in keys):
+        raise Refused('USB connection changed. Keep the newly connected drive in place.')
+    return current
+
+
+def related_mounts(root, target):
+    numbers = set(target['nodes'].values())
+    return [m for m in mounts(root) if m['dev'] in numbers]
+
+
+def protect_system(root, target):
+    mounted = related_mounts(root, target)
+    if any(m['path'] == '/' or m['path'] == '/boot' or m['path'].startswith('/boot/')
+           for m in mounted):
+        raise Refused('System storage cannot be removed or write-locked.')
+    swap = (root / 'proc/swaps').read_text().splitlines()
+    for line in swap[1:]:
+        source = line.split()[0]
+        if source in ['/dev/' + n for n in target['nodes']] or any(
+                source.startswith(m['path'].rstrip('/') + '/') for m in mounted):
+            raise Refused('This drive is used by the system. Keep it connected.')
+    for name in target['nodes']:
+        holders = root / 'sys/class/block' / name / 'holders'
+        if holders.is_dir() and any(holders.iterdir()):
+            raise Refused('This drive has another active storage user. Keep it connected.')
+    return mounted
+
+
+def usb_drives(root):
+    targets = []
+    for node in sorted((root / 'sys/class/block').iterdir()):
+        if not DISK.fullmatch(node.name):
+            continue
+        try:
+            target = drive(root, '/dev/' + node.name)
+        except Refused as error:
+            if 'not a USB storage' in str(error):
+                continue
+            raise
+        targets.append(target)
+    return targets
+
+
+def set_read_only(root, device, opener=os.open, ioctl=fcntl.ioctl, closer=os.close, fstat=os.fstat):
+    target = drive(root, device)
+    if any('rw' in m['options'] for m in protect_system(root, target)):
+        raise Refused('USB is mounted writable. Safely remove and reconnect it to enable protection.')
+    same(root, target, check_nodes=False)
+    descriptor = opener(str(root / device.lstrip('/')), os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        value = fstat(descriptor)
+        expected = target['nodes'][Path(device).name]
+        if not stat.S_ISBLK(value.st_mode) or f'{os.major(value.st_rdev)}:{os.minor(value.st_rdev)}' != expected:
+            raise Refused('Block-device identity changed; write protection was not applied.')
+        flag = array.array('i', [0]);ioctl(descriptor, BLKROGET, flag, True)
+        if not flag[0]:
+            ioctl(descriptor, BLKROSET, array.array('i', [1]))
+        flag[0] = 0;ioctl(descriptor, BLKROGET, flag, True)
+        if flag[0] != 1:
+            raise Refused('Kernel write protection could not be verified.')
+        same(root, target, check_nodes=False)
+    finally:
+        closer(descriptor)
+    return {'status': 'locked', 'device': device, 'disk_sequence': target['sequence']}
+
+
+def execute(args, run):
+    try:
+        result = run(args, capture_output=True, text=True, timeout=15, check=False)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise Refused('USB removal did not finish. Keep it connected and try again.') from error
+    if result.returncode:
+        detail = (result.stderr or result.stdout).strip()[-220:]
+        raise Refused('USB is still in use or could not be safely removed. ' + detail)
+
+
+def remove(root, device=None, mount=None, shutdown=False, run=subprocess.run,
+           progress=lambda _: None, sleep=time.sleep):
+    if shutdown:
+        targets = usb_drives(root)
+    else:
+        if not mount or not (mount.startswith('/media/') or mount.startswith('/run/media/')):
+            raise Refused('Select a mounted music USB first.')
+        selected = drive(root, device)
+        if not any(m['path'] == mount and m['dev'] == selected['nodes'][Path(device).name]
+                   for m in mounts(root)):
+            raise Refused('USB changed; select it again.')
+        targets = [selected]
+        if sum(t['usb'] == selected['usb'] for t in usb_drives(root)) != 1:
+            raise Refused('This reader contains multiple drives. Use System Shut Down to remove it safely.')
+    # Validate every target before unmounting even the first one.
+    for target in targets:
+        protect_system(root, target)
+    for index, target in enumerate(targets):
+        same(root, target)
+        mounted = protect_system(root, target)
+        # A bind/duplicate mount is refused rather than unmounting the wrong path.
+        if len({m['dev'] for m in mounted}) != len(mounted):
+            raise Refused('A USB has multiple active mount points. Close its users and try again.')
+        for entry in sorted(mounted, key=lambda m: len(m['path']), reverse=True):
+            same(root, target)
+            name = next(n for n, number in target['nodes'].items() if number == entry['dev'])
+            progress(f'Safely unmounting USB {index+1} of {len(targets)}… keep it connected.')
+            execute(['/usr/bin/udisksctl', 'unmount', '--block-device', '/dev/' + name,
+                     '--no-user-interaction'], run)
+            same(root, target)
+            if any(m['dev'] == entry['dev'] for m in mounts(root)):
+                raise Refused('USB is still mounted. Keep it connected.')
+        if related_mounts(root, target):
+            raise Refused('Another USB partition is still mounted. Keep it connected.')
+        if not shutdown:
+            progress('Finishing USB removal… keep it connected.')
+            same(root, target)
+            execute(['/usr/bin/udisksctl', 'power-off', '--block-device', '/dev/' + target['disk'],
+                     '--no-user-interaction'], run)
+            # UDisks success alone is not enough: wait for this disk to disappear.
+            for _ in range(30):
+                node = root / 'sys/class/block' / target['disk']
+                if not node.exists():
+                    break
+                same(root, target);sleep(.1)
+            else:
+                raise Refused('USB removal is not confirmed. Keep it connected.')
+    if shutdown:
+        # Re-scan: newly inserted/mounted USBs must not be omitted from shutdown.
+        current = usb_drives(root)
+        if {(t['disk'], t['sequence']) for t in current} != {(t['disk'], t['sequence']) for t in targets}:
+            raise Refused('USB connections changed during shutdown. Please try again.')
+        for target in current:
+            same(root, target)
+            if protect_system(root, target):
+                raise Refused('A USB mounted again. Shutdown was stopped; keep power connected.')
+    return {'status': 'safe', 'operation': 'shutdown-usb' if shutdown else 'eject',
+            'drives': len(targets)}
+
+
+def log_event(value, path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() and path.stat().st_size > 1_000_000:
+        path.replace(path.with_suffix('.previous.jsonl'))
+    descriptor = os.open(path, os.O_CREAT | os.O_APPEND | os.O_WRONLY | os.O_CLOEXEC, 0o600)
+    with os.fdopen(descriptor, 'a') as stream:
+        stream.write(json.dumps({'time': time.time(), **value}) + '\n')
+
+
+def stage_boot_guard(volume, source):
+    """The OLD boot recovery recognizes this marker, before the update runs."""
+    marker=volume/'cranium-no-usb-recovery';state=volume/'CNUPDATE/storage-boot-guard.json'
+    if marker.exists():
+        # A user-owned override must never be removed by the installer.
+        if not state.exists():state.write_text(json.dumps({'created':False})+'\n')
+        return
+    data=('CRANIUM USB protection update '+source+'\n').encode()
+    with marker.open('xb') as stream:
+        stream.write(data);stream.flush();os.fsync(stream.fileno())
+    state.write_text(json.dumps({'created':True,'sha256':hashlib.sha256(data).hexdigest()})+'\n')
+
+
+def finish_boot_guard(volume):
+    marker=volume/'cranium-no-usb-recovery';state=volume/'CNUPDATE/storage-boot-guard.json'
+    if not state.exists():return
+    try:metadata=json.loads(state.read_text())
+    except (OSError,ValueError):return
+    if not isinstance(metadata,dict):return
+    if metadata.get('created') and marker.is_file() and hashlib.sha256(marker.read_bytes()).hexdigest()==metadata.get('sha256'):
+        marker.unlink()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=['udev', 'eject', 'shutdown-usb'])
+    parser.add_argument('device', nargs='?')
+    parser.add_argument('--mount')
+    args = parser.parse_args()
+    if sys.platform != 'linux':
+        parser.error('USB lifecycle operations run on the CRANIUM device only.')
+    try:
+        if args.action == 'udev':
+            if os.geteuid() != 0:
+                raise Refused('Kernel write protection requires the device service.')
+            result = set_read_only(Path('/'), args.device)
+            print('locked', flush=True)
+        else:
+            def progress(message):
+                print(json.dumps({'status': 'progress', 'message': message}), flush=True)
+            result = remove(Path('/'), args.device, args.mount,
+                            shutdown=args.action == 'shutdown-usb', progress=progress)
+            print(json.dumps(result), flush=True)
+        code = 0
+    except (OSError, ValueError, Refused) as error:
+        result = {'status': 'error', 'operation': args.action, 'message': str(error)}
+        print(json.dumps(result), file=sys.stderr if args.action == 'udev' else sys.stdout, flush=True)
+        code = 1
+    try:
+        if args.action == 'udev':
+            log_event(result, Path('/var/lib/cranium/usb-guard.jsonl'))
+        else:
+            log_event(result, Path.home() / '.local/state/cranium/usb-lifecycle.jsonl')
+    except OSError:
+        pass
+    raise SystemExit(code)
+
+
+if __name__ == '__main__':
+    main()

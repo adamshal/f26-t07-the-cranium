@@ -3314,6 +3314,7 @@ TEST_F(Rx3ReferenceScaleTest, CraniumTempoRangeOffersThreeChoicesAndMigratesLega
 }
 
 #include "widget/craniumusbsafety.h"
+#include "util/rx3usbstorage.h"
 TEST(Rx3UsbSafety, LocalHistoryNeverWritesToMusicExportAndRejectsUnsafeSessionPaths) {
     QTemporaryDir internal,usb;ASSERT_TRUE(internal.isValid());ASSERT_TRUE(usb.isValid());
     QFile original(usb.filePath("export.pdb"));ASSERT_TRUE(original.open(QIODevice::WriteOnly));original.write("unchanged");original.close();
@@ -3364,9 +3365,114 @@ TEST(Rx3UsbSafety, EjectRejectsBusyInvalidAndSystemVolumesWithoutForce) {
         EXPECT_FALSE(rx3::ejectRefusal(root,"/dev/mmcblk0p2",false).isEmpty());
     EXPECT_FALSE(rx3::ejectRefusal("/media/pi/MUSIC","/dev/sda1;poweroff",false).isEmpty());
 }
+TEST(Rx3UsbSafety, PhysicalDriveComparisonIncludesAllPartitionsButNotOtherDrives) {
+    EXPECT_TRUE(rx3::sameUsbDisk("/dev/sda1","/dev/sda2"));
+    EXPECT_TRUE(rx3::sameUsbDisk("/dev/sdaa12","/dev/sdaa"));
+    EXPECT_FALSE(rx3::sameUsbDisk("/dev/sda1","/dev/sdb1"));
+    EXPECT_FALSE(rx3::sameUsbDisk("/dev/sda1","/dev/mmcblk0p2"));
+    EXPECT_FALSE(rx3::sameUsbDisk("invalid","invalid"));
+}
+TEST(Rx3UsbSafety, ApplianceRequiresFilesystemAndKernelWriteProtection) {
+    EXPECT_TRUE(rx3::musicUsbProtectionError(false,false,false).isEmpty());
+    EXPECT_TRUE(rx3::musicUsbProtectionError(true,true,true).isEmpty());
+    EXPECT_FALSE(rx3::musicUsbProtectionError(true,true,false).isEmpty());
+    EXPECT_FALSE(rx3::musicUsbProtectionError(true,false,true).isEmpty());
+    EXPECT_FALSE(rx3::musicUsbProtectionError(true,false,false).isEmpty());
+}
+TEST_F(Rx3ReferenceScaleTest, PowerOffIsOnlyRequestedAfterUsbSuccessAndUnloadsFirst) {
+    QObject owner;QStringList actions;int completions=0;
+    rx3::shutdownAfterUsb(&owner,[&]{actions<<"unload";},
+        [&](auto progress,auto complete){actions<<"usb";progress("USB progress");complete(QString("USB busy"));},
+        [&](auto complete){actions<<"poweroff";complete(QString());},
+        [&](QString status){EXPECT_FALSE(status.isEmpty());},
+        [&](QString error){EXPECT_EQ(QString("USB busy"),error);++completions;},0);
+    QTest::qWait(5);EXPECT_EQ((QStringList{"unload","usb"}),actions);EXPECT_EQ(1,completions);
+    actions.clear();
+    rx3::shutdownAfterUsb(&owner,[&]{actions<<"unload";},
+        [&](auto,auto complete){actions<<"usb";complete(QString());},
+        [&](auto complete){actions<<"poweroff";complete(QString());},{},
+        [&](QString error){EXPECT_TRUE(error.isEmpty());++completions;},0);
+    QTest::qWait(5);EXPECT_EQ((QStringList{"unload","usb","poweroff"}),actions);EXPECT_EQ(2,completions);
+}
+#ifdef Q_OS_LINUX
+TEST_F(Rx3ReferenceScaleTest, UsbServiceRequiresTypedAcknowledgementAndReportsProgress) {
+    QTemporaryDir directory;QFile script(directory.filePath("service.py"));
+    ASSERT_TRUE(script.open(QIODevice::WriteOnly));
+    script.write("import json\nprint(json.dumps({'status':'progress','message':'Unmounting'}))\nprint(json.dumps({'status':'safe','operation':'eject','drives':1}))\n");script.close();
+    QObject owner;int complete=0;QStringList progress;QString error;
+    rx3::storageAction(&owner,{"eject"},[&](QString message){progress<<message;},
+        [&](QString e){error=e;++complete;},script.fileName(),3000);
+    for(int i=0;i<100 && !complete;++i)QTest::qWait(10);
+    EXPECT_EQ(1,complete);EXPECT_TRUE(error.isEmpty());EXPECT_EQ((QStringList{"Unmounting"}),progress);
+    ASSERT_TRUE(script.open(QIODevice::WriteOnly|QIODevice::Truncate));script.write("print('not an acknowledgement')\n");script.close();
+    complete=0;rx3::storageAction(&owner,{"eject"},{},[&](QString e){error=e;++complete;},script.fileName(),3000);
+    for(int i=0;i<100 && !complete;++i)QTest::qWait(10);
+    EXPECT_EQ(1,complete);EXPECT_FALSE(error.isEmpty());
+}
+#endif
+TEST_F(Rx3ReferenceScaleTest, UsbShutdownShowsProgressAndRecoversControlsOnFailure) {
+    CraniumSettings::Services services;rx3::StorageNotice update,finish;
+    services.shutdown=[&](auto progress,auto complete){update=progress;finish=complete;};
+    QWidget host;CraniumSettings settings(services,&host);settings.openPage(2);
+    auto* button=settings.findChild<QPushButton*>("CraniumShutdown");button->click();button->click();
+    ASSERT_TRUE(update);ASSERT_TRUE(finish);
+    EXPECT_FALSE(settings.findChild<QPushButton*>("CraniumSettingsBack")->isEnabled());
+    EXPECT_FALSE(settings.findChild<QPushButton*>("CraniumSettingsTab0")->isEnabled());
+    update("Unmounting USB 2");EXPECT_EQ("Unmounting USB 2",settings.findChild<QLabel*>("CraniumSettingsNotice")->text());
+    finish("USB is busy. Keep it connected.");
+    EXPECT_TRUE(button->isEnabled());EXPECT_EQ("SHUT DOWN",button->text());
+    EXPECT_TRUE(settings.findChild<QPushButton*>("CraniumSettingsBack")->isEnabled());
+    EXPECT_TRUE(settings.findChild<QPushButton*>("CraniumSettingsTab0")->isEnabled());
+}
+#include "widget/craniumshutdownbutton.h"
+TEST_F(Rx3ReferenceScaleTest, PerformanceShutdownConfirmsOnceAndUsesSettingsUsbProgress) {
+    int requests=0;rx3::StorageNotice finish;
+    CraniumSettings::Services services;
+    services.shutdown=[&](auto progress,auto complete){++requests;progress("Safely unmounting USBs");finish=complete;};
+    QWidget host;CraniumSettings settings(services,&host);
+    CraniumShutdownButton shortcut(&host,[]{return QString();},[&]{settings.startConfirmedShutdown();},[](QString){FAIL()<<"Unexpected refusal";});
+    EXPECT_EQ("SHUT DOWN",shortcut.text());EXPECT_FALSE(shortcut.property("confirmation").toBool());
+    shortcut.click();EXPECT_EQ(0,requests);EXPECT_EQ("CONFIRM",shortcut.text());EXPECT_TRUE(shortcut.property("confirmation").toBool());
+    shortcut.click();EXPECT_EQ(1,requests);ASSERT_TRUE(finish);
+    EXPECT_EQ("Safely unmounting USBs",settings.findChild<QLabel*>("CraniumSettingsNotice")->text());
+    EXPECT_FALSE(settings.findChild<QPushButton*>("CraniumShutdown")->isEnabled());
+    settings.startConfirmedShutdown();EXPECT_EQ(1,requests); // No duplicate teardown.
+    finish("USB is busy. Keep it connected.");
+    EXPECT_TRUE(settings.findChild<QPushButton*>("CraniumShutdown")->isEnabled());
+    EXPECT_EQ("SHUT DOWN",shortcut.text());
+}
+TEST_F(Rx3ReferenceScaleTest, PerformanceShutdownExpiresAndDisarmsOnNavigation) {
+    int requests=0;QWidget host;
+    CraniumShutdownButton shortcut(&host,[]{return QString();},[&]{++requests;},{},40);
+    host.show();QTest::qWait(5);shortcut.click();EXPECT_EQ("CONFIRM",shortcut.text());
+    QTest::qWait(80);EXPECT_EQ("SHUT DOWN",shortcut.text());EXPECT_EQ(0,requests);
+    shortcut.click();host.hide();EXPECT_EQ("SHUT DOWN",shortcut.text());
+    host.show();shortcut.click();EXPECT_EQ("CONFIRM",shortcut.text());EXPECT_EQ(0,requests);
+}
+TEST_F(Rx3ReferenceScaleTest, PerformanceShutdownRechecksPlaybackAndRecordingBeforeConfirm) {
+    int requests=0;QString refusal,message;QWidget host;
+    CraniumShutdownButton shortcut(&host,[&]{return refusal;},[&]{++requests;},[&](QString error){message=error;});
+    for(const auto& reason:{QString("Stop playback before shutting down."),QString("Stop recording before shutting down.")}) {
+        refusal=reason;shortcut.click();EXPECT_EQ(reason,message);EXPECT_EQ("SHUT DOWN",shortcut.text());
+        refusal.clear();shortcut.click();EXPECT_EQ("CONFIRM",shortcut.text());
+        refusal=reason;shortcut.click();EXPECT_EQ(reason,message);EXPECT_EQ("SHUT DOWN",shortcut.text());EXPECT_EQ(0,requests);
+    }
+}
+TEST_F(Rx3ReferenceScaleTest, ConfirmedShutdownWaitsForAudioSetupAndRechecksPlayback) {
+    bool playing=true;int requests=0;std::function<void(QVariantList,QString)> refreshed;
+    CraniumSettings::Services services;services.playing=[&]{return playing;};
+    services.refreshAudio=[&](auto complete){refreshed=complete;};
+    services.shutdown=[&](auto,auto complete){++requests;complete("Test: no real power command");};
+    QWidget host;CraniumSettings settings(services,&host);
+    settings.startConfirmedShutdown();EXPECT_EQ(0,requests);
+    playing=false;settings.openPage(1);settings.findChild<QPushButton*>("CraniumAudioRefresh")->click();ASSERT_TRUE(refreshed);
+    settings.startConfirmedShutdown();EXPECT_EQ(0,requests);
+    EXPECT_TRUE(settings.findChild<QLabel*>("CraniumSettingsNotice")->text().contains("Wait for audio setup"));
+    refreshed({},QString());settings.startConfirmedShutdown();EXPECT_EQ(1,requests);
+}
 TEST_F(Rx3ReferenceScaleTest, CraniumShutdownRequiresStoppedPlaybackAndTwoExplicitTaps) {
     bool playing=true;int requests=0;CraniumSettings::Services services;
-    services.playing=[&]{return playing;};services.shutdown=[&](auto complete){++requests;complete(QString("Test: no real power action"));};
+    services.playing=[&]{return playing;};services.shutdown=[&](auto progress,auto complete){progress("Safely unmounting USBs…");++requests;complete(QString("Test: no real power action"));};
     QWidget host;CraniumSettings settings(services,&host);settings.openPage(2);
     auto* button=settings.findChild<QPushButton*>("CraniumShutdown");ASSERT_TRUE(button);
     button->click();button->click();EXPECT_EQ(0,requests);

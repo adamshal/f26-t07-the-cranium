@@ -35,7 +35,7 @@ class CraniumSettings final : public QWidget {
         std::function<bool()> developer;
         std::function<QString(bool)> setDeveloper;
         std::function<void()> advanced;
-        std::function<void(std::function<void(QString)>)> shutdown;
+        std::function<void(std::function<void(QString)>,std::function<void(QString)>)> shutdown;
         std::function<void()> close;
     };
     explicit CraniumSettings(Services services, QWidget* parent = nullptr)
@@ -141,9 +141,7 @@ class CraniumSettings final : public QWidget {
             if(isPlaying()){notice("Stop playback before shutting down.");return;}
             if(!m_services.shutdown){notice("Shutdown is unavailable on this installation.");return;}
             if(!*armed){*armed=true;shutdown->setText("TAP AGAIN TO SHUT DOWN");notice("Confirm shutdown within 5 seconds.");confirm->start();return;}
-            *armed=false;confirm->stop();shutdown->setEnabled(false);notice("Shutting down… keep power connected.");
-            QPointer<CraniumSettings> guard(this);QPointer<QPushButton> control(shutdown);
-            m_services.shutdown([guard,control](QString error){if(!guard)return;guard->notice(error.isEmpty()?"Shutdown requested. Wait for the screen to turn off before disconnecting power.":error);if(control&&!error.isEmpty())control->setEnabled(true);});
+            *armed=false;confirm->stop();startConfirmedShutdown();
         });
         auto* developer=button("DEVELOPER TOOLS  ›","CraniumDeveloperTools",this);system->addWidget(developer);
         m_developerText=label(system,"Desktop mode is temporary and resets on the next boot.",true);
@@ -162,8 +160,32 @@ class CraniumSettings final : public QWidget {
         auto* timer=new QTimer(this);timer->setInterval(700);
         connect(timer,&QTimer::timeout,this,[this]{if(!isVisible())return;refreshController();updateDeveloper();updateAudioActions();updateTransport();});timer->start();
     }
-    void openPage(int index){m_holdTimer->stop();m_connectionTimer->stop();m_pages->setCurrentIndex(qBound(0,index,2));for(int i=0;i<m_tabs.size();++i)m_tabs[i]->setChecked(i==index);if(!m_audioBusy)notice({});refreshController();if(index==1&&!m_audioBusy)refreshAudio(false);updateDeveloper();updateTransport();}
+    void openPage(int index){if(m_shutdownBusy)return;m_holdTimer->stop();m_connectionTimer->stop();m_pages->setCurrentIndex(qBound(0,index,2));for(int i=0;i<m_tabs.size();++i)m_tabs[i]->setChecked(i==index);if(!m_audioBusy)notice({});refreshController();if(index==1&&!m_audioBusy)refreshAudio(false);updateDeveloper();updateTransport();}
     void notice(QString text){m_notice->setText(std::move(text));}
+    // Both entry points already collected two taps. Recheck playback/setup here,
+    // then use exactly the same asynchronous USB and power-off service.
+    void startConfirmedShutdown() {
+        if(m_shutdownBusy)return;
+        if(isPlaying()){notice("Stop playback before shutting down.");return;}
+        if(m_audioBusy){notice("Wait for audio setup to finish before shutting down.");return;}
+        if(!m_services.shutdown){notice("Shutdown is unavailable on this installation.");return;}
+        auto* shutdown=findChild<QPushButton*>("CraniumShutdown");
+        shutdown->setEnabled(false);m_shutdownBusy=true;
+        for(auto* tab:m_tabs)tab->setEnabled(false);
+        findChild<QPushButton*>("CraniumSettingsBack")->setEnabled(false);
+        m_progress->show();notice("Preparing USBs for shutdown… keep power connected.");
+        QPointer<CraniumSettings> guard(this);QPointer<QPushButton> control(shutdown);
+        m_services.shutdown([guard](QString status){if(guard)guard->notice(status);},
+            [guard,control](QString error){if(!guard)return;
+                guard->notice(error.isEmpty()?"USBs safely unmounted. Wait for shutdown to finish and activity to stop before disconnecting power.":error);
+                if(!error.isEmpty()) {
+                    guard->m_shutdownBusy=false;guard->m_progress->hide();
+                    for(auto* tab:guard->m_tabs)tab->setEnabled(true);
+                    guard->findChild<QPushButton*>("CraniumSettingsBack")->setEnabled(true);
+                    if(control){control->setText("SHUT DOWN");control->setEnabled(true);}
+                }
+            });
+    }
   private:
     QPushButton* button(QString text,QString name,QWidget* parent){auto* value=new QPushButton(text,parent);value->setObjectName(name);return value;}
     QVBoxLayout* page(){auto* scroll=new QScrollArea(this);scroll->setWidgetResizable(true);scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);auto* content=new QWidget;auto* layout=new QVBoxLayout(content);layout->setContentsMargins(0,8,8,0);layout->setSpacing(12);scroll->setWidget(content);m_pages->addWidget(scroll);return layout;}
@@ -217,5 +239,5 @@ class CraniumSettings final : public QWidget {
     void setAudioBusy(bool busy,QString message){m_audioBusy=busy;m_progress->setVisible(busy);m_audioRefresh->setText(busy?"PLEASE WAIT…":"REFRESH DEVICES");notice(std::move(message));updateAudioActions();}
     void updateTransport(){for(int index=0;index<m_deckPlay.size();++index){const auto state=m_services.deckState?m_services.deckState(index+1):QVariantMap();auto* button=m_deckPlay[index];button->setEnabled(state["loaded"].toBool()&&!m_audioBusy);button->setText(QString("DECK %1 · %2").arg(index+1).arg(state["playing"].toBool()?"PAUSE":"PLAY"));button->setToolTip(state["loaded"].toBool()?"Play or pause the loaded track":"Load a track first");}}
     void updateDeveloper(){const bool active=m_services.developer&&m_services.developer();m_hold->setVisible(m_developerExpanded&&!active);m_return->setVisible(active);m_advanced->setVisible(active);m_developerText->setText(active?"DEVELOPER MODE ACTIVE · desktop tools are available.":"Desktop mode is temporary and resets on the next boot.");}
-    Services m_services;QList<QPushButton*>m_tabs;QStackedWidget*m_pages;QLabel*m_usb,*m_controllerDetail,*m_notice,*m_developerText;QComboBox*m_controller,*m_mainDevice,*m_headDevice,*m_mainPair,*m_headPair;QPushButton*m_enable,*m_apply,*m_audioRefresh,*m_hold,*m_return,*m_advanced;QTimer*m_holdTimer,*m_connectionTimer;QProgressBar*m_progress;QVariantList m_audio,m_controllerEntries;QList<QPushButton*>m_deckPlay;bool m_developerExpanded=false,m_audioBusy=false;
+    Services m_services;QList<QPushButton*>m_tabs;QStackedWidget*m_pages;QLabel*m_usb,*m_controllerDetail,*m_notice,*m_developerText;QComboBox*m_controller,*m_mainDevice,*m_headDevice,*m_mainPair,*m_headPair;QPushButton*m_enable,*m_apply,*m_audioRefresh,*m_hold,*m_return,*m_advanced;QTimer*m_holdTimer,*m_connectionTimer;QProgressBar*m_progress;QVariantList m_audio,m_controllerEntries;QList<QPushButton*>m_deckPlay;bool m_developerExpanded=false,m_audioBusy=false,m_shutdownBusy=false;
 };

@@ -23,7 +23,8 @@ LEGACY_FILES = (
 USB_FILES = ('/usr/local/bin/cranium-usb',
              '/etc/systemd/system/cranium-usb-startup.service',
              '/etc/systemd/system/sysinit.target.d/cranium-usb.conf')
-FILES = LEGACY_FILES + USB_FILES
+STORAGE_FILES = ('/usr/local/bin/cranium-storage', '/etc/udev/rules.d/98-cranium-usb-readonly.rules')
+FILES = LEGACY_FILES + USB_FILES + STORAGE_FILES
 BEGIN = '# BEGIN CRANIUM quiet startup'
 END = '# END CRANIUM quiet startup'
 OPTIONS = ('quiet', 'loglevel=3', 'logo.nologo', 'vt.global_cursor_default=0',
@@ -120,8 +121,11 @@ def restore(backup, root=Path('/')):
     entries = json.loads((folder / 'files.json').read_text())
     names = [entry['path'] for entry in entries]
     if names == list(LEGACY_FILES):
-        if any((root / name.lstrip('/')).exists() for name in USB_FILES):
+        if any((root / name.lstrip('/')).exists() for name in USB_FILES + STORAGE_FILES):
             raise ValueError('Restore the latest startup backup first; USB startup files are still installed.')
+    elif names == list(LEGACY_FILES + USB_FILES):
+        if any((root / name.lstrip('/')).exists() for name in STORAGE_FILES):
+            raise ValueError('Restore the latest backup first; USB storage protection is still installed.')
     elif names != list(FILES):
         raise ValueError('Unrecognized startup backup.')
     # Validate the entire restore before writing anything. Later updates or

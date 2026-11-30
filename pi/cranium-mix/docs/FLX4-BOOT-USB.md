@@ -22,10 +22,14 @@ workaround, not a controller-only reset. It must finish before user automounting
 See [uhubctl's Pi 4 power-control notes](https://github.com/mvp/uhubctl#raspberry-pi-turns-power-off-on-all-ports-not-just-the-one-i-specified).
 
 Recovery is refused if root is not verified as internal MMC storage, mounted
-block-device state cannot be verified, **any USB block device is mounted**
-(including read-only mounts), a normal user runtime exists, or a DJ application
+block-device state cannot be verified, **any USB storage is attached**
+(including unmounted/read-only block devices and early mass-storage interfaces),
+a normal user runtime exists, or a DJ application
 is running. There is no runtime power-cycle action in CHECK CONNECTION. No
 unmount, filesystem repair, EEPROM update or audio-routing change is performed.
+This stricter guard is part of [USB lifecycle](USB-LIFECYCLE.md). The shared-power
+workaround is unavailable with a music drive attached; physical FLX4 cold-boot
+acceptance in that configuration remains necessary.
 The power-on command is attempted in `finally`, with a pending marker and a
 systemd `ExecStopPost` retry if the process is interrupted. Commands and service
 execution have bounded timeouts; a failure does not prevent the app from opening.

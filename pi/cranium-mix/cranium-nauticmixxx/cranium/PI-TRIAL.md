@@ -105,7 +105,7 @@ keeps your selected audio device. See `docs/MASTER-LEVEL.md` in the source.
 
 This build adds boot-only FLX4 USB recovery before graphical login. If the
 controller is missing, the Pi 4 USB ports may power off together for one second
-before music drives are mounted. Mounted USB storage, an active user session
+only when no USB storage is attached. Attached USB storage (even unmounted), an active user session
 or a running DJ app blocks that recovery. It does not restart the Pi on normal
 boots or change your selected audio output. The one automatic reboot mentioned
 above is only for installing an update. Physical cold-boot input still needs
@@ -116,6 +116,33 @@ from a MIDI stream being open. Press a controller button to confirm input.
 CHECK CONNECTION performs a fresh MIDI scan when no MIDI controller is open;
 it never cycles USB power during use. See `docs/FLX4-BOOT-USB.md` in the source
 checkout for guard conditions, recovery override and validation limits.
+
+## Protected USB removal and shutdown
+
+In performance mode, SHUT DOWN beneath INFO turns red and says CONFIRM on the
+first tap. Tap again within five seconds to begin safe shutdown. Waiting or
+leaving performance mode cancels confirmation. The second tap opens embedded
+shutdown progress and uses the same USB checks as MENU → SYSTEM → SHUT DOWN;
+no third tap or desktop window is needed. Stop playback and recording first.
+
+Music sources must pass both kernel block-device and filesystem read-only
+checks before appliance browsing. History and diagnostics stay on internal
+storage. SOURCE → EJECT USB unloads stopped tracks, unmounts every partition on
+that physical drive, requests device-specific safe removal and verifies it.
+Only then does it show Safe to remove. Busy/error/timeout means keep it connected.
+
+MENU → SYSTEM → SHUT DOWN also unloads tracks and verifies every USB partition
+is unmounted before requesting OS shutdown. Stop playback and recording first,
+confirm shutdown, then wait for shutdown/activity to finish before unplugging
+power. If removal fails, shutdown is stopped and the error remains visible.
+This does not repair an already damaged filesystem or protect the writable
+system card from pulling power. Use a spare known-good export for first checks.
+
+The first installation boot uses a temporary owned recovery-disable marker so
+the old boot helper cannot reset a connected drive before the new guard is
+installed. Developer recovery overrides are preserved. With music storage
+attached, shared-port FLX4 boot recovery is disabled; verify physical controller
+input after cold boot. Normal MIDI discovery and hot-plug retries remain.
 
 Tap MENU → CONTROLLER SETUP. The embedded page distinguishes USB hardware
 visibility from MIDI detection and mapping activation. Detected FLX4 MIDI ports

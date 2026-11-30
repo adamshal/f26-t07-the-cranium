@@ -17,14 +17,17 @@ current helper files and generate/validate their checksums:
 ```text
 installer.py  install.sh  launch.py  app-menu.sh
 session.py    kiosk.py    diag.py    start.png
-appliance.py  media.py    performance.py  startup-manifest.json
+appliance.py  media.py    performance.py  usb.py
+storage.py    startup-manifest.json
 ```
 
 Inspect the installer before running it. The installer updates /opt/cranium and
 the appliance session; it keeps backups and preserves existing profile/audio
 settings. Do not run the boot-partition install.sh manually on a new system.
 For an on-device update of the existing appliance with no pending boot installer,
-use sudo python3 /path/to/bundle/installer.py, then restart the application/session.
+use sudo python3 /path/to/bundle/installer.py, then reboot normally to load the
+new udev and boot-service rules. Reconnect music drives after that reboot so
+their kernel write protection is applied and verified before browsing.
 It is an explicit deployment action, not a build/test step.
 
 The older Mac SD-card staging helper is retained for the prepared appliance only.
@@ -40,3 +43,8 @@ manifest as well as the app archive checksum. The staging helper retains the
 existing boot display configuration until the on-device installer applies its
 small labelled startup block. Private staging evidence is saved under
 `build/pi-deployment/evidence/`.
+
+The [USB lifecycle](USB-LIFECYCLE.md) update also stages an owned recovery-disable
+marker for the first installation boot. This prevents the older helper from
+resetting shared USB power before the new storage guard is installed. Preserve
+that staging step; do not replace it with an app-only archive copy.

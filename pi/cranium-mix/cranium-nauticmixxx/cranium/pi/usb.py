@@ -2,7 +2,7 @@
 """Boot-only USB recovery for the Pi 4 CRANIUM prototype.
 
 Pi 4 USB power is ganged. Never cycle it after user login, while a DJ app is
-running, or while ANY USB block device is mounted (even read-only).
+running, or while ANY USB storage is attached (even unmounted or read-only).
 """
 import argparse
 import json
@@ -77,6 +77,12 @@ def storage_refusal(root):
             device = (root / 'sys/dev/block' / fields[2]).resolve(strict=True)
             if any(re.fullmatch(r'usb\d+', part) for part in device.parts):
                 return 'USB storage is mounted; power recovery skipped.'
+        # USB power is ganged: an unmounted flash drive is still a drive.
+        # Never bounce its power as a side effect of controller recovery.
+        for path in (root / 'sys/dev/block').iterdir():
+            device = path.resolve(strict=True)
+            if any(re.fullmatch(r'usb\d+', part) for part in device.parts):
+                return 'USB storage is attached; shared power recovery skipped.'
         return ''
     except (OSError, StopIteration, ValueError):
         return 'Cannot verify mounted block devices; power recovery skipped.'
@@ -133,6 +139,8 @@ def startup(root=Path('/'), run=subprocess.run, sleep=time.sleep):
     refusal = storage_refusal(root)
     if refusal:
         return {**report, 'status': 'skipped', 'reason': refusal}
+    if any(text(p / 'bInterfaceClass').lower() == '08' for p in (root / 'sys/bus/usb/devices').glob('*')):
+        return {**report, 'status': 'skipped', 'reason': 'USB mass storage is attached; shared power recovery skipped.'}
     found = report['before']
     hubs = [d for d in found if d['vendor'] == '2109' and d['product_id'] == '3431']
     roots = [d for d in found if d['vendor'] == '1d6b' and d['product_id'] == '0003'
@@ -148,6 +156,8 @@ def startup(root=Path('/'), run=subprocess.run, sleep=time.sleep):
     refusal = storage_refusal(root)
     if refusal:
         return {**report, 'status': 'skipped', 'reason': refusal}
+    if any(text(p / 'bInterfaceClass').lower() == '08' for p in (root / 'sys/bus/usb/devices').glob('*')):
+        return {**report, 'status': 'skipped', 'reason': 'USB mass storage appeared; shared power recovery skipped.'}
     location = roots[0]['path'][3:]
     pending = root / PENDING
     pending.write_text(location + '\n')
