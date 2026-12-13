@@ -2,7 +2,7 @@
 
 ESE 5180 · IoT Venture · Team 07 · December 2026
 
-**3.14.1 — GitHub Pages:** [Final report website](https://ese5180.github.io/f26-t07-the-cranium/)
+**3.14.1 — GitHub Pages:** [Final report website](https://ese5180.github.io/f26-t07-the-cranium-final-report/)
 
 ![CRANIUM in use with a Pioneer DDJ-FLX4](docs/assets/final-report/cranium-400x400.jpg)
 
